@@ -9,7 +9,13 @@ import { STATIONARY_THRESHOLD } from "./windowAggregator";
 
 const MIN_VALID_RATIO = 0.9; // r3 glm#7 で 60%→90%（実機1時間段で校正）
 const LONG_GAP_MS = 20 * 60_000; // 20分超の連続欠損
-const MAX_STATIONARY_RATE = 0.90; // 2026-10-29 校正: 机検出ゲート（机94.7%定常=fail・ベッド84.9%=pass・実機DB実測）・暫定値（恒久確定は最低3夜の分布確認後）
+// 恒久値（2026-11-29確定・MLR 3機レビュー・正典進捗追記14）: 机検出ゲート
+// （机上94.7%/99.8%=fail実績・3有効夜〔74.1%/73.8%/88.74%〕全pass実績に基づく）
+// 限定: 正常88.74%と床落下91.6%の分離マージン2.86ptで0.90が中央付近・算出窓/sensor
+// availability依存・88.74%は後半睡眠3h48mの短計測1点（n=1限定）
+// 見直しfail条件: 全夜（7h超）の正常睡眠でsleep_window_stationary_rate>0.90の誤fail
+// が観測されたら恒久値再校正・机上/枕元置き0.90超のfail実効性を定期監査
+const MAX_STATIONARY_RATE = 0.90;
 const MAX_NAN_RATE = 0.01;
 
 // 2026-10-31 時間帯制限（バックログP2・常時ON運用対応）: stationary ゲートは
