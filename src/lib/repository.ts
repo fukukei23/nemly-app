@@ -66,7 +66,7 @@ export interface VerdictRecord {
   reasons: string[];
   stationaryRate: number;
   sleepWindowStationaryRate: number | null;
-  stationaryGateActive: boolean;
+  sleepWindowPresent: boolean;
   nanRate: number;
   validRatio: number;
   expectedWindows: number;
@@ -149,6 +149,15 @@ export class InMemoryRepository implements Repository {
   }
 
   async deleteSession(sessionId: number): Promise<void> {
+    // 校正データも追従削除（SQLiteと等価契約・MLR r2 glm#3 承認事項B・(a)案）:
+    // 削除された夜は校正対象から除外する（間違った記録の校正汚染を防ぐ・データ最小化）
+    const session = this.sessions.find((s) => s.id === sessionId);
+    if (session?.nativeSessionId) {
+      this.verdicts.delete(session.nativeSessionId);
+      this.amplitudeRows = this.amplitudeRows.filter(
+        (r) => r.nativeSessionId !== session.nativeSessionId
+      );
+    }
     this.sessions = this.sessions.filter((s) => s.id !== sessionId);
     this.stages.delete(sessionId);
   }
@@ -165,17 +174,21 @@ export class InMemoryRepository implements Repository {
   async saveImportArtifacts(verdict: VerdictRecord, samples: AmplitudeSampleRow[]): Promise<void> {
     const existing = this.verdicts.get(verdict.nativeSessionId);
     if (existing) {
-      // INSERT OR IGNORE: 初回のみ記録・上書きしない。値不一致なら警告（RM-2・judged_at は非決定なので除外比較）
-      const { judgedAt: _ea, ...restE } = existing;
-      const { judgedAt: _en, ...restN } = verdict;
-      if (JSON.stringify(restE) !== JSON.stringify(restN)) {
+      // INSERT OR IGNORE: 初回のみ記録・上書きしない。値不一致なら警告（RM-2・judged_at は非決定なので
+      // 除外比較・reasons は順序非依存比較〔MLR r1 or1#3・判定改版での順序変化で誤警告しない〕）
+      const normReasons = (arr: string[]) => JSON.stringify([...arr].sort());
+      const cmpE = { ...existing, judgedAt: undefined, reasons: normReasons(existing.reasons) };
+      const cmpN = { ...verdict, judgedAt: undefined, reasons: normReasons(verdict.reasons) };
+      if (JSON.stringify(cmpE) !== JSON.stringify(cmpN)) {
         console.warn(
           `[v4] verdict mismatch on re-import: ${verdict.nativeSessionId}（既存行を保持・上書きしない）`
         );
       }
-      return;
+    } else {
+      this.verdicts.set(verdict.nativeSessionId, { ...verdict });
     }
-    this.verdicts.set(verdict.nativeSessionId, { ...verdict });
+    // amplitude 挿入は既存 verdict 有無に関わらず実行（SQLite の INSERT OR IGNORE と等価契約・
+    // MLR r2 glm#1: 早期 return で挿入をスキップすると実機と挙動が乖離しテスト保証にならない）
     const seen = new Set(
       this.amplitudeRows
         .filter((r) => r.nativeSessionId === verdict.nativeSessionId)

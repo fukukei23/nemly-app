@@ -192,10 +192,10 @@ describe("kill 4境界（spec §7）", () => {
     expect(db.status).toBe("import_failed");
   });
 
-  it("insertSession が非 UNIQUE 例外 → catch全体で markImportFailed + 再throw", async () => {
+  it("insertSession が非 UNIQUE 例外 → artifacts 保存済みのため markImportFailed せず再回収可能〔承認事項A (a)案〕", async () => {
     const db = new NativeDbSimulator(60);
     // insertSession のみ失敗する repository に差し替え（事前照合は正常動作・null を返す）
-    //→ 事前照合を通過した後の非 UNIQUE 例外が catch 全体経路を通る
+    //→ 事前照合を通過した後の非 UNIQUE 例外が catch 経路を通る（5a は成功済み）
     _setRepositoryForTest({
       async insertSession() {
         throw new Error("simulated db failure");
@@ -225,9 +225,10 @@ describe("kill 4境界（spec §7）", () => {
     await expect(importSensorSession(db)).rejects.toThrow(
       "simulated db failure"
     );
-    // catch 全体で markImportFailed が呼ばれる（回収対象外へ明示遷移）
-    expect(db.markImportFailedCalls).toBe(1);
+    // 承認事項A: artifacts 保存済みなら finished/importing 維持（次回回収で冪等回復・
+    // INSERT OR IGNORE の初回 immutable で再判定→insertSession 再試行が安全）
+    expect(db.markImportFailedCalls).toBe(0);
     expect(db.confirmImportedCalls).toBe(0);
-    expect(db.status).toBe("import_failed");
+    expect(db.status).toBe("importing");
   });
 });

@@ -168,7 +168,7 @@ function makeVerdict(overrides: Partial<VerdictRecord> = {}): VerdictRecord {
     reasons: [],
     stationaryRate: 0.738,
     sleepWindowStationaryRate: 0.738,
-    stationaryGateActive: true,
+    sleepWindowPresent: true,
     nanRate: 0,
     validRatio: 1,
     expectedWindows: 3272,
@@ -207,6 +207,7 @@ describe("saveImportArtifacts（v4・InMemory）", () => {
   });
 
   it("値不一致の再保存（verdict 値が違う）で上書きせず既存を保持する〔RM-2〕", async () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
     await saveImportArtifacts(makeVerdict({ verdict: "pass" }), [
       { tsMs: 1000, amplitude: 0.005, quality: 0 as const },
     ]);
@@ -215,6 +216,8 @@ describe("saveImportArtifacts（v4・InMemory）", () => {
     ]);
     const v = await getVerdictByNativeId("s-1000");
     expect(v?.verdict).toBe("pass"); // 初回が保持される
+    expect(warnSpy).toHaveBeenCalled(); // 警告ログ自体も検証（MLR r1 glm#5）
+    warnSpy.mockRestore();
   });
 
   it("部分保存が起こらない（トランザクション 2 値化の契約・InMemory では単一操作）", async () => {
@@ -223,5 +226,33 @@ describe("saveImportArtifacts（v4・InMemory）", () => {
     await saveImportArtifacts(makeVerdict(), []);
     expect(await getVerdictByNativeId("s-1000")).not.toBeNull();
     expect(await countAmplitudeSamples("s-1000")).toBe(0); // samples 空でも verdict は書かれる
+  });
+
+  it("deleteSession で sensor_verdicts/amplitude_samples も追従削除される〔MLR r2 glm#3・承認事項B (a)案〕", async () => {
+    const repo = new InMemoryRepository();
+    _setRepositoryForTest(repo);
+    await saveImportArtifacts(makeVerdict(), [
+      { tsMs: 1000, amplitude: 0.005, quality: 0 as const },
+    ]);
+    const id = await insertSession(makeSession({ nativeSessionId: "s-1000" }), []);
+    await deleteSession(id);
+    // 校正データも消える（削除された夜は校正対象から除外）
+    expect(await getVerdictByNativeId("s-1000")).toBeNull();
+    expect(await countAmplitudeSamples("s-1000")).toBe(0);
+    expect(await countSessions()).toBe(0);
+    _resetRepositoryForTest();
+  });
+
+  it("native_session_id 無しのセッション削除では校正データを触らない〔承認事項B・CSV 経路の隔離〕", async () => {
+    const repo = new InMemoryRepository();
+    _setRepositoryForTest(repo);
+    await saveImportArtifacts(makeVerdict({ nativeSessionId: "s-other" }), [
+      { tsMs: 1000, amplitude: 0.005, quality: 0 as const },
+    ]);
+    const id = await insertSession(makeSession({}), []); // nativeSessionId 無し
+    await deleteSession(id);
+    expect(await getVerdictByNativeId("s-other")).not.toBeNull();
+    expect(await countAmplitudeSamples("s-other")).toBe(1);
+    _resetRepositoryForTest();
   });
 });

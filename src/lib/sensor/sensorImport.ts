@@ -54,6 +54,7 @@ export async function importSensorSession(
     return { verdict: "pass", reasons: ["claimed-by-other"], sessionId: null };
   }
 
+  let artifactsSaved = false; // 5a で artifacts を書いたか（catch 分岐の判定・承認事項A）
   try {
     // 空系列=既に取り込み済み（samples purge 済みで finished/importing 行だけ残存するケース・
     // 2026-11-03）。pending 掃除だけして沈黙終了（ダイアログを出さない・sessionId=null 判定で
@@ -91,6 +92,8 @@ export async function importSensorSession(
     );
 
     // v4 統計永続化（設計 §3・順序契約 5a: 生値+統計を insertSession/markImportFailed の前に書く）
+    // amplitude 行の session_id には native_session_id（TEXT）を格納する（sleep_sessions.id ではない・
+    // 校正参照は native_session_id 経由のみ・MLR r1 or1#2/glm#6 契約明記）
     const verdictRecord: VerdictRecord = {
       nativeSessionId: meta.sessionId,
       startedAtMs: meta.startedAtMs,
@@ -100,7 +103,7 @@ export async function importSensorSession(
       reasons: "reasons" in verdict ? verdict.reasons : [], // FailVerdict は判別ユニオン型（pass バリアントに reasons 無し）
       stationaryRate: summary.stationaryRate,
       sleepWindowStationaryRate: verdict.sleepWindowStationaryRate,
-      stationaryGateActive: verdict.stationaryGateActive,
+      sleepWindowPresent: verdict.sleepWindowPresent,
       nanRate: summary.nanRate,
       validRatio: summary.validRatio,
       expectedWindows,
@@ -113,6 +116,7 @@ export async function importSensorSession(
       quality: s.quality,
     }));
     await saveImportArtifacts(verdictRecord, amplitudeRows);
+    artifactsSaved = true;
 
     if (verdict.verdict === "fail") {
       // spec §2: fail は markImportFailed（status=import_failed・回収対象外・samples 保持）。
@@ -166,10 +170,23 @@ export async function importSensorSession(
       sessionId,
     };
   } catch (e) {
+    // 承認事項A（MLR r1/r2 で5機が同根因指摘・ふくけい承認の (a) 案）: artifacts 保存済みなら
+    // 一時的失敗として finished/importing 維持（再回収可能）・次回回収で再 claim→再判定→
+    // INSERT OR IGNORE の初回 immutable で冪等回復する。未保存なら恒久失敗として import_failed
+    // へ遷移（spec §2・回収対象外・samples 保持）。kill で catch を通らず死んだ場合も
+    // importing 残留→次回起動の回収（claim の WHERE finished/importing）が拾う
+    if (artifactsSaved) {
+      throw e;
+    }
     // spec §2: import 処理の catch 全体で markImportFailed（status=import_failed・
-    // 回収対象外へ明示遷移）。kill で catch も通らず死んだ場合は importing 残留→
-    // 次回起動の回収（claim の WHERE finished/importing）が拾う
-    await source.markImportFailed(meta.sessionId);
+    // 回収対象外へ明示遷移）。
+    // markImportFailed 自体の失敗は元例外を握りつぶさない（MLR r1 or2#2・catch 内で
+    // 失敗すると DuplicateNativeSessionError 等の元例外が失われ already-imported 判定ができない）
+    try {
+      await source.markImportFailed(meta.sessionId);
+    } catch (failErr) {
+      console.warn(`[import] markImportFailed failed: ${String(failErr)}（元例外を再throw）`);
+    }
     throw e;
   }
 }

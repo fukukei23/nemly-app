@@ -44,7 +44,7 @@ export function validateAndJudge(
       verdict: "fail",
       reasons: ["zero_samples: 記録が1件も無い（r3 mm#1）"],
       sleepWindowStationaryRate: null,
-      stationaryGateActive: false,
+      sleepWindowPresent: false,
     };
   }
   if (series.validRatio < MIN_VALID_RATIO) {
@@ -65,7 +65,7 @@ export function validateAndJudge(
 
   // stationary ゲート（時間帯制限: windows 提供時は睡眠帯窓のみで再計算）
   let stationaryGateActive = true; // 既存: ゲート発動フラグ（windows 未指定でも発動する・判定ロジックの一部）
-  let sleepWindowGateActive = false; // v4 統計メタ: 睡眠帯窓が存在したか（windows 未指定時 false）
+  let sleepWindowPresent = false; // v4 統計メタ: 睡眠帯窓が存在したか（windows 未指定時 false）
   let sleepWindowStationaryRate: number | null = null;
   let stationaryRate = quality.stationaryRate;
   if (quality.windows) {
@@ -73,7 +73,7 @@ export function validateAndJudge(
     if (inSleep.length === 0) {
       stationaryGateActive = false; // 判定対象なし（昼だけのセッションは stationary で fail しない）
     } else {
-      sleepWindowGateActive = true;
+      sleepWindowPresent = true;
       stationaryRate =
         inSleep.filter((w) => w.amplitude < STATIONARY_THRESHOLD).length / inSleep.length;
       sleepWindowStationaryRate = stationaryRate;
@@ -89,13 +89,14 @@ export function validateAndJudge(
   }
 
   if (reasons.length === 0)
-    return { verdict: "pass", sleepWindowStationaryRate, stationaryGateActive: sleepWindowGateActive };
+    return { verdict: "pass", sleepWindowStationaryRate, sleepWindowPresent };
   const hardFail = reasons.some((r) => r.startsWith("long_gap"));
   if (hardFail)
-    return { verdict: "fail", reasons, sleepWindowStationaryRate, stationaryGateActive: sleepWindowGateActive };
-  // valid_ratio / short_gap / 品質ゲートのみの違反は fail（short_gap 単独なら degraded）
+    return { verdict: "fail", reasons, sleepWindowStationaryRate, sleepWindowPresent };
+  // 複合条件の契約（MLR r3 or1#4・振る舞い明確化）: short_gap 単独なら degraded_pass・
+  // valid_ratio/nan_rate/stationary など short_gap 以外の違反が1つでも混ざれば fail になる
   const onlyShortGap = reasons.every((r) => r.startsWith("short_gap"));
   if (onlyShortGap)
-    return { verdict: "degraded_pass", reasons, sleepWindowStationaryRate, stationaryGateActive: sleepWindowGateActive };
-  return { verdict: "fail", reasons, sleepWindowStationaryRate, stationaryGateActive: sleepWindowGateActive };
+    return { verdict: "degraded_pass", reasons, sleepWindowStationaryRate, sleepWindowPresent };
+  return { verdict: "fail", reasons, sleepWindowStationaryRate, sleepWindowPresent };
 }

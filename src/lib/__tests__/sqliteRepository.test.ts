@@ -84,7 +84,7 @@ function makeFakeDb(userVersion = 0): any {
           reasons_json: params[5],
           stationary_rate: params[6],
           sleep_window_stationary_rate: params[7],
-          stationary_gate_active: params[8],
+          sleep_window_present: params[8],
           nan_rate: params[9],
           valid_ratio: params[10],
           expected_windows: params[11],
@@ -143,6 +143,18 @@ function makeFakeDb(userVersion = 0): any {
         tables["sleep_stages"].push({ session_id: sessionId, ts_ms: tsMs, phase });
         return {};
       }
+      if (sql.includes("DELETE FROM sensor_verdicts WHERE native_session_id")) {
+        tables["sensor_verdicts"] = (tables["sensor_verdicts"] ?? []).filter(
+          (r: any) => r.native_session_id !== params[0]
+        );
+        return {};
+      }
+      if (sql.includes("DELETE FROM amplitude_samples WHERE session_id")) {
+        tables["amplitude_samples"] = (tables["amplitude_samples"] ?? []).filter(
+          (r: any) => r.session_id !== params[0]
+        );
+        return {};
+      }
       if (sql.includes("DELETE FROM sleep_stages")) {
         const sessionId = params[0];
         tables["sleep_stages"] = (tables["sleep_stages"] ?? []).filter(
@@ -191,6 +203,12 @@ function makeFakeDb(userVersion = 0): any {
           (tables["sensor_verdicts"] ?? []).find(
             (r: any) => r.native_session_id === sessionId
           ) ?? null
+        );
+      }
+      if (sql.includes("SELECT native_session_id FROM sleep_sessions")) {
+        const sessionId = params[0];
+        return (
+          (tables["sleep_sessions"] ?? []).find((r: any) => r.id === sessionId) ?? null
         );
       }
       if (sql.includes("COUNT(*) AS n FROM amplitude_samples")) {
@@ -390,7 +408,7 @@ function makeVerdict(overrides: Partial<VerdictRecord> = {}): VerdictRecord {
     reasons: [],
     stationaryRate: 0.738,
     sleepWindowStationaryRate: 0.738,
-    stationaryGateActive: true,
+    sleepWindowPresent: true,
     nanRate: 0,
     validRatio: 1,
     expectedWindows: 3272,
@@ -449,5 +467,60 @@ describe("saveImportArtifacts（v4）", () => {
     // rollback 検証: amplitudes も 0 行であること（部分書込ゼロ）
     expect(await sqliteRepo.countAmplitudeSamples(makeVerdict().nativeSessionId)).toBe(0);
     expect(await sqliteRepo.getVerdictByNativeId(makeVerdict().nativeSessionId)).toBeNull();
+  });
+
+  it("トランザクション 2 値化: amplitudes 途中失敗を注入した場合 verdicts も rollback される〔MLR r2 or2#1〕", async () => {
+    // amplitude INSERT の N 行目で例外を注入（tx 途中失敗・verdicts は既に書かれた状態）
+    const db = makeFakeDb(0);
+    const sqliteRepo = new SQLiteRepository(db, createFakeAdapter());
+    const origRunAsync = db.runAsync.bind(db);
+    let amplitudeInserts = 0;
+    db.runAsync = async (sql: string, params: any[]) => {
+      if (sql.includes("INSERT OR IGNORE INTO amplitude_samples")) {
+        amplitudeInserts++;
+        if (amplitudeInserts === 2) {
+          throw new Error("amplitude INSERT 失敗（2行目）");
+        }
+      }
+      return origRunAsync(sql, params);
+    };
+    const v = makeVerdict();
+    await expect(
+      sqliteRepo.saveImportArtifacts(v, [
+        { tsMs: 1000, amplitude: 0.005, quality: 0 },
+        { tsMs: 2000, amplitude: 0.5, quality: 1 },
+        { tsMs: 3000, amplitude: 0.1, quality: 0 },
+      ])
+    ).rejects.toThrow("amplitude INSERT 失敗");
+    // rollback 検証: verdicts・amplitudes とも 0 行（部分書込ゼロ・all-or-nothing）
+    expect(await sqliteRepo.getVerdictByNativeId(v.nativeSessionId)).toBeNull();
+    expect(await sqliteRepo.countAmplitudeSamples(v.nativeSessionId)).toBe(0);
+  });
+
+  it("SQLite側でも mismatch warn が出る（started/ended/end_reason を含む比較・MLR r2 glm#2）", async () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const db = makeFakeDb(0);
+    const sqliteRepo = new SQLiteRepository(db, createFakeAdapter());
+    await sqliteRepo.saveImportArtifacts(makeVerdict(), []);
+    // startedAtMs のみ異なる再保存（メタ変更=RM-2 警告対象・InMemory と同一比較対象）
+    await sqliteRepo.saveImportArtifacts(makeVerdict({ startedAtMs: 999 }), []);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it("deleteSession で sensor_verdicts/amplitude_samples も追従削除される〔MLR r2 glm#3・承認事項B (a)案〕", async () => {
+    const db = makeFakeDb(0);
+    const sqliteRepo = new SQLiteRepository(db, createFakeAdapter());
+    const v = makeVerdict();
+    await sqliteRepo.saveImportArtifacts(v, [{ tsMs: 1000, amplitude: 0.005, quality: 0 }]);
+    const id = await sqliteRepo.insertSession(
+      makeSession({ nativeSessionId: v.nativeSessionId }),
+      []
+    );
+    await sqliteRepo.deleteSession(id);
+    // 校正データも消える（削除された夜は校正対象から除外）
+    expect(await sqliteRepo.getVerdictByNativeId(v.nativeSessionId)).toBeNull();
+    expect(await sqliteRepo.countAmplitudeSamples(v.nativeSessionId)).toBe(0);
+    expect(await sqliteRepo.countSessions()).toBe(0);
   });
 });

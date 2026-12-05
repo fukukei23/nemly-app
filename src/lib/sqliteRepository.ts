@@ -31,6 +31,16 @@ import { createExpoSqliteAdapter, type SQLiteAdapter } from "./migration/sqliteA
 
 const SESSION_COLS = "id, start_ms, end_ms, sample_count, deep_ratio, light_ratio, rem_ratio, awake_ratio, score, source, created_at, valid_ratio, gap_count, end_reason, native_session_id";
 
+/** RM-2 比較用: reasons を順序非依存に正規化する（MLR r1 or1#3・判定改版での順序変化で誤警告しない） */
+function normReasonsJson(raw: unknown): string {
+  try {
+    const arr = Array.isArray(raw) ? raw : JSON.parse(String(raw));
+    return JSON.stringify([...arr].sort());
+  } catch {
+    return typeof raw === "string" ? raw : JSON.stringify(raw);
+  }
+}
+
 function rowToSession(row: any): SessionRecord {
   return {
     id: row.id,
@@ -128,7 +138,20 @@ export class SQLiteRepository implements Repository {
 
   async deleteSession(sessionId: number): Promise<void> {
     await this.ready;
+    // native_session_id を先に取得（verdicts/amplitudes の削除キー・tx 外取得）
+    const row = await this.db.getFirstAsync(
+      "SELECT native_session_id FROM sleep_sessions WHERE id = ?",
+      [sessionId]
+    );
+    const nativeId =
+      (row as { native_session_id: string | null } | null)?.native_session_id ?? null;
     await this.db.withExclusiveTransactionAsync(async (tx: any) => {
+      // 校正データも追従削除（SQLiteと等価契約・MLR r2 glm#3 承認事項B・(a)案）:
+      // 削除された夜は校正対象から除外する（間違った記録の校正汚染を防ぐ・データ最小化）
+      if (nativeId) {
+        await tx.runAsync("DELETE FROM sensor_verdicts WHERE native_session_id = ?", [nativeId]);
+        await tx.runAsync("DELETE FROM amplitude_samples WHERE session_id = ?", [nativeId]);
+      }
       await tx.runAsync("DELETE FROM sleep_stages WHERE session_id = ?", [sessionId]);
       await tx.runAsync("DELETE FROM sleep_sessions WHERE id = ?", [sessionId]);
     });
@@ -160,7 +183,7 @@ export class SQLiteRepository implements Repository {
       await tx.runAsync(
         `INSERT OR IGNORE INTO sensor_verdicts (
            native_session_id, started_at_ms, ended_at_ms, end_reason, verdict, reasons_json,
-           stationary_rate, sleep_window_stationary_rate, stationary_gate_active,
+           stationary_rate, sleep_window_stationary_rate, sleep_window_present,
            nan_rate, valid_ratio, expected_windows, actual_windows, judged_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
@@ -172,7 +195,7 @@ export class SQLiteRepository implements Repository {
           JSON.stringify(verdict.reasons),
           verdict.stationaryRate,
           verdict.sleepWindowStationaryRate,
-          verdict.stationaryGateActive ? 1 : 0,
+          verdict.sleepWindowPresent ? 1 : 0,
           verdict.nanRate,
           verdict.validRatio,
           verdict.expectedWindows,
@@ -187,28 +210,36 @@ export class SQLiteRepository implements Repository {
       );
       if (existing) {
         const prev = {
+          startedAtMs: existing.started_at_ms,
+          endedAtMs: existing.ended_at_ms,
+          endReason: existing.end_reason,
           verdict: existing.verdict,
           reasons: existing.reasons_json,
           stationaryRate: existing.stationary_rate,
           sleepWindowStationaryRate: existing.sleep_window_stationary_rate,
-          stationaryGateActive: existing.stationary_gate_active,
+          sleepWindowPresent: existing.sleep_window_present,
           nanRate: existing.nan_rate,
           validRatio: existing.valid_ratio,
           expectedWindows: existing.expected_windows,
           actualWindows: existing.actual_windows,
         };
         const next = {
+          startedAtMs: verdict.startedAtMs,
+          endedAtMs: verdict.endedAtMs,
+          endReason: verdict.endReason,
           verdict: verdict.verdict,
           reasons: JSON.stringify(verdict.reasons),
           stationaryRate: verdict.stationaryRate,
           sleepWindowStationaryRate: verdict.sleepWindowStationaryRate,
-          stationaryGateActive: verdict.stationaryGateActive ? 1 : 0,
+          sleepWindowPresent: verdict.sleepWindowPresent ? 1 : 0,
           nanRate: verdict.nanRate,
           validRatio: verdict.validRatio,
           expectedWindows: verdict.expectedWindows,
           actualWindows: verdict.actualWindows,
         };
-        if (JSON.stringify(prev) !== JSON.stringify(next)) {
+        const prevNorm = { ...prev, reasons: normReasonsJson(prev.reasons) };
+        const nextNorm = { ...next, reasons: normReasonsJson(next.reasons) };
+        if (JSON.stringify(prevNorm) !== JSON.stringify(nextNorm)) {
           console.warn(
             `[v4] verdict mismatch on re-import: ${verdict.nativeSessionId}（既存行を保持・上書きしない）`
           );
@@ -240,7 +271,7 @@ export class SQLiteRepository implements Repository {
       reasons: JSON.parse(row.reasons_json ?? "[]"),
       stationaryRate: row.stationary_rate,
       sleepWindowStationaryRate: row.sleep_window_stationary_rate,
-      stationaryGateActive: row.stationary_gate_active === 1,
+      sleepWindowPresent: row.sleep_window_present === 1,
       nanRate: row.nan_rate,
       validRatio: row.valid_ratio,
       expectedWindows: row.expected_windows,

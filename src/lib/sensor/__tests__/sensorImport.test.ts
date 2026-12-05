@@ -2,9 +2,11 @@ import { importSensorSession, type SensorSeriesSource } from "../sensorImport";
 import { generateSyntheticSeries } from "../fakeSensor";
 import {
   _resetRepositoryForTest,
+  _setRepositoryForTest,
   listSessions,
   getVerdictByNativeId,
   countAmplitudeSamples,
+  type Repository,
 } from "@/lib/repository";
 
 const START = 1_700_000_000_000;
@@ -252,5 +254,127 @@ describe("v4 統計永続化（順序契約 5a・設計 §3）", () => {
     expect(v2).toEqual(v1); // 上書きされない
     expect(warnSpy).toHaveBeenCalled(); // 警告ログ
     warnSpy.mockRestore();
+  });
+
+  it("saveImportArtifacts 失敗時は catch で markImportFailed が呼ばれ・artifacts は書かれない〔MLR r1 or1#6・ディスクフル等の注入〕", async () => {
+    let markFailedCalls = 0;
+    const throwingRepo: Repository = {
+      insertSession: async () => 1,
+      listSessions: async () => [],
+      getSessionStages: async () => [],
+      deleteSession: async () => {},
+      countSessions: async () => 0,
+      getSessionIdByNativeId: async () => null,
+      saveImportArtifacts: async () => {
+        throw new Error("disk full");
+      },
+      getVerdictByNativeId: async () => null,
+      countAmplitudeSamples: async () => 0,
+    };
+    _setRepositoryForTest(throwingRepo);
+    const source = makePassSource("s-2007");
+    source.markImportFailed = async () => {
+      markFailedCalls++;
+      return true;
+    };
+    await expect(importSensorSession(source)).rejects.toThrow("disk full");
+    expect(markFailedCalls).toBe(1);
+    expect(await getVerdictByNativeId("s-2007")).toBeNull();
+    expect(await countAmplitudeSamples("s-2007")).toBe(0);
+    _resetRepositoryForTest();
+  });
+
+  it("catch 内 markImportFailed 自体が失敗しても元例外が再throwされる〔MLR r2 gemini#3〕", async () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    // saveImportArtifacts を throw させる（artifacts 未保存=markImportFailed が呼ばれる経路）
+    const spyRepo: Repository = {
+      insertSession: async () => 1,
+      listSessions: async () => [],
+      getSessionStages: async () => [],
+      deleteSession: async () => {},
+      countSessions: async () => 0,
+      getSessionIdByNativeId: async () => null,
+      saveImportArtifacts: async () => {
+        throw new Error("disk full");
+      },
+      getVerdictByNativeId: async () => null,
+      countAmplitudeSamples: async () => 0,
+    };
+    _setRepositoryForTest(spyRepo);
+    const source = makePassSource("s-2008");
+    source.markImportFailed = async () => {
+      throw new Error("markImportFailed 失敗");
+    };
+    // 元例外（disk full）が再throwされる（markImportFailed の例外で上書きされない）
+    await expect(importSensorSession(source)).rejects.toThrow("disk full");
+    expect(warnSpy).toHaveBeenCalled(); // markImportFailed 失敗の警告ログ
+    warnSpy.mockRestore();
+    _resetRepositoryForTest();
+  });
+
+  it("承認事項A: artifacts 保存後の insertSession 失敗では markImportFailed を呼ばず再回収可能〔(a)案〕", async () => {
+    let markFailedCalls = 0;
+    const insertFailRepo: Repository = {
+      insertSession: async () => {
+        throw new Error("insertSession 失敗");
+      },
+      listSessions: async () => [],
+      getSessionStages: async () => [],
+      deleteSession: async () => {},
+      countSessions: async () => 0,
+      getSessionIdByNativeId: async () => null,
+      saveImportArtifacts: async () => {}, // 5a 成功
+      getVerdictByNativeId: async () => null,
+      countAmplitudeSamples: async () => 0,
+    };
+    _setRepositoryForTest(insertFailRepo);
+    const source = makePassSource("s-2009");
+    source.markImportFailed = async () => {
+      markFailedCalls++;
+      return true;
+    };
+    // artifacts 保存済みの失敗=finished/importing 維持（再回収可能・INSERT OR IGNORE で冪等回復）
+    await expect(importSensorSession(source)).rejects.toThrow("insertSession 失敗");
+    expect(markFailedCalls).toBe(0); // import_failed に遷移しない
+    _resetRepositoryForTest();
+  });
+
+  it("承認事項A回復経路: artifacts 保存後 insertSession 失敗→再回収で sleep_sessions 復元〔MLR r3 or1#6〕", async () => {
+    // 初回: insertSession が失敗する repo（artifacts は保存成功=5a 済み・importing 維持）
+    const failOnceRepo: Repository = {
+      insertSession: async () => {
+        throw new Error("simulated db failure");
+      },
+      listSessions: async () => [],
+      getSessionStages: async () => [],
+      deleteSession: async () => {},
+      countSessions: async () => 0,
+      getSessionIdByNativeId: async () => null,
+      saveImportArtifacts: async () => {},
+      getVerdictByNativeId: async () => null,
+      countAmplitudeSamples: async () => 0,
+    };
+    _setRepositoryForTest(failOnceRepo);
+    const source = makePassSource("s-2010");
+    await expect(importSensorSession(source)).rejects.toThrow("simulated db failure");
+    // 再回収（insertSession 正常の repo に差し替え）→ 事前照合 null→再判定→
+    // artifacts（INSERT OR IGNORE で冪等）→insertSession 成功→confirmImported
+    const recoveredRepo: Repository = {
+      insertSession: async () => 42,
+      listSessions: async () => [],
+      getSessionStages: async () => [],
+      deleteSession: async () => {},
+      countSessions: async () => 1,
+      getSessionIdByNativeId: async () => null,
+      saveImportArtifacts: async () => {},
+      getVerdictByNativeId: async () => null,
+      countAmplitudeSamples: async () => 0,
+    };
+    _setRepositoryForTest(recoveredRepo);
+    const r = await importSensorSession(source);
+    expect(r.sessionId).toBe(42);
+    expect(r.verdict).toBe("pass");
+    expect(r.reasons).toEqual([]);
+    _resetRepositoryForTest();
   });
 });

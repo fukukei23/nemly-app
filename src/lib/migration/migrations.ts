@@ -73,6 +73,10 @@ export const v1: Migration = {
  * v2: センサー計測（Phase 2）
  * - amplitude_samples: センサーの10秒振幅系列（session_id+ts_ms で UNIQUE・再取り込みは INSERT OR IGNORE 正常系）
  * - sleep_sessions へのメタ列追加: センサーリンクッションの有効率・欠損区間数・終了理由（spec §4.2・nullable）
+ *
+ * 契約（MLR r1 or1#2/glm#6 明記）: amplitude_samples.session_id には native_session_id（TEXT・s-xxx）を
+ * 格納する。sleep_sessions.id（INTEGER）ではない・校正参照は必ず native_session_id 経由で行う
+ * （getVerdictByNativeId / countAmplitudeSamples・数値 id で JOIN すると 0 件になる）
  */
 export const V2_DDL = `
 CREATE TABLE IF NOT EXISTS amplitude_samples (
@@ -117,10 +121,12 @@ export const v3: Migration = {
  * - sensor_verdicts: failCheck 判定統計スナップショット（fail も記録・native_session_id で 1 行）
  * - 書き込みは INSERT OR IGNORE（初回判定 immutable・r2 判断反転済み）
  * - 設計正典: docs/superpowers/specs/2026-11-25-nemly統計永続化-design.md §4
+ * - 校正参照の契約（MLR r3 or2#6）: 閾値再校正は sleep_window_present=1 の行の
+ *   sleep_window_stationary_rate のみを母数に使う（stationary_rate は全窓値=昼データ混入防止）
  */
 export const V4_DDL = `
 CREATE TABLE IF NOT EXISTS sensor_verdicts (
-  native_session_id TEXT PRIMARY KEY,
+  native_session_id TEXT PRIMARY KEY NOT NULL,
   started_at_ms INTEGER NOT NULL,
   ended_at_ms INTEGER NOT NULL,
   end_reason TEXT,
@@ -128,7 +134,7 @@ CREATE TABLE IF NOT EXISTS sensor_verdicts (
   reasons_json TEXT NOT NULL DEFAULT '[]',
   stationary_rate REAL NOT NULL,
   sleep_window_stationary_rate REAL,
-  stationary_gate_active INTEGER NOT NULL,
+  sleep_window_present INTEGER NOT NULL CHECK (sleep_window_present IN (0, 1)),
   nan_rate REAL NOT NULL,
   valid_ratio REAL NOT NULL,
   expected_windows INTEGER NOT NULL,

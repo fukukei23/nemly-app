@@ -413,4 +413,14 @@ describe("v2 migration", () => {
     expect(sqls.some((s) => s.includes("CREATE TABLE IF NOT EXISTS sensor_verdicts"))).toBe(true);
     expect(sqls.some((s) => s.includes("verdict TEXT NOT NULL CHECK"))).toBe(true);
   });
+
+  test("v3 相当の既存 DB（user_version=3）から v4 へのアップグレードパス〔MLR r1 or1#7〕", async () => {
+    const db = makeFakeDb(3, { hasV1Table: true });
+    await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
+    expect(await adapter.getUserVersion(db)).toBe(4);
+    const sqls = adapter.getExecutedSqls(db);
+    // v1〜v3 の DDL は再実行されず・v4 のみ適用される（冪等）
+    expect(sqls.some((s) => s.includes("CREATE TABLE IF NOT EXISTS sensor_verdicts"))).toBe(true);
+    expect(sqls.some((s) => s.includes("CREATE TABLE IF NOT EXISTS sleep_sessions"))).toBe(false);
+  });
 });
