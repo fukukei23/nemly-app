@@ -9,7 +9,7 @@
 
 import { createFakeAdapter, type TestingSQLiteAdapter } from "../sqliteAdapter";
 import { migrationRunner } from "../migrationRunner";
-import { v1, v2, v3, v4, ALL_MIGRATIONS } from "../migrations";
+import { v1, v2, v3, v4, v5, ALL_MIGRATIONS } from "../migrations";
 import type { Migration } from "../migrations";
 import { createHash } from "crypto";
 
@@ -370,10 +370,10 @@ describe("migrationRunner (Day 4)", () => {
 });
 
 describe("v2 migration", () => {
-  test("v1+v2+v3+v4 を適用し user_version=4 になる", async () => {
+  test("v1+v2+v3+v4+v5 を適用し user_version=5 になる", async () => {
     const db = makeFakeDb(0);
     await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
-    expect(await adapter.getUserVersion(db)).toBe(4);
+    expect(await adapter.getUserVersion(db)).toBe(5);
   });
 
   test("v2 適用で amplitude_samples と sleep_sessions のメタ列 DDL が実行される", async () => {
@@ -390,13 +390,15 @@ describe("v2 migration", () => {
     const db = makeFakeDb(0);
     await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
     const rows = await adapter.getMigrations(db);
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     expect(rows[1]).toMatchObject({ version: 2, name: v2.name });
     expect(rows[1].checksum).toBe(await adapter.checksumOfAsync(v2.up));
     expect(rows[2]).toMatchObject({ version: 3, name: v3.name });
     expect(rows[2].checksum).toBe(await adapter.checksumOfAsync(v3.up));
     expect(rows[3]).toMatchObject({ version: 4, name: v4.name });
     expect(rows[3].checksum).toBe(await adapter.checksumOfAsync(v4.up));
+    expect(rows[4]).toMatchObject({ version: 5, name: v5.name });
+    expect(rows[4].checksum).toBe(await adapter.checksumOfAsync(v5.up));
   });
 
   test("v1 の checksum は v2 追加で不変（既存DB互換・差分レビュー確認）", async () => {
@@ -414,13 +416,47 @@ describe("v2 migration", () => {
     expect(sqls.some((s) => s.includes("verdict TEXT NOT NULL CHECK"))).toBe(true);
   });
 
-  test("v3 相当の既存 DB（user_version=3）から v4 へのアップグレードパス〔MLR r1 or1#7〕", async () => {
+  test("v3 相当の既存 DB（user_version=3）から v4+v5 へのアップグレードパス〔MLR r1 or1#7〕", async () => {
     const db = makeFakeDb(3, { hasV1Table: true });
     await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
-    expect(await adapter.getUserVersion(db)).toBe(4);
+    expect(await adapter.getUserVersion(db)).toBe(5);
     const sqls = adapter.getExecutedSqls(db);
-    // v1〜v3 の DDL は再実行されず・v4 のみ適用される（冪等）
+    // v1〜v3 の DDL は再実行されず・v4+v5 のみ適用される（冪等）
     expect(sqls.some((s) => s.includes("CREATE TABLE IF NOT EXISTS sensor_verdicts"))).toBe(true);
     expect(sqls.some((s) => s.includes("CREATE TABLE IF NOT EXISTS sleep_sessions"))).toBe(false);
+  });
+
+  test("v5 適用でテーブル再作成型の SQL（RENAME→CREATE→INSERT SELECT→DROP）が実行される", async () => {
+    const db = makeFakeDb(0);
+    await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
+    const sqls = adapter.getExecutedSqls(db);
+    expect(sqls.some((s) => s.includes("ALTER TABLE sensor_verdicts RENAME TO sensor_verdicts_old"))).toBe(true);
+    expect(sqls.some((s) => s.includes("CREATE TABLE IF NOT EXISTS sensor_verdicts"))).toBe(true);
+    expect(
+      sqls.some((s) => s.includes("CASE WHEN stationary_gate_active = 1 THEN 1 ELSE 0 END"))
+    ).toBe(true);
+    expect(sqls.some((s) => s.includes("DROP TABLE sensor_verdicts_old"))).toBe(true);
+  });
+
+  test("v5 の新テーブルに sleep_window_present CHECK (0,1) が含まれる（r1改訂の最終形・校正契約の母数列）", async () => {
+    const db = makeFakeDb(0);
+    await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
+    const sqls = adapter.getExecutedSqls(db);
+    expect(
+      sqls.some((s) => s.includes("sleep_window_present INTEGER NOT NULL CHECK (sleep_window_present IN (0, 1))"))
+    ).toBe(true);
+  });
+
+  test("v4 は旧DDL固定（stationary_gate_active 列・NOT NULL明示なし）— 実機 checksum 7b72a2ea 互換〔2026-12-06 修復〕", async () => {
+    // 9a実機 DB の schema_migrations.v4 checksum は旧DDL（82e39e8）の SHA256・
+    // v4.up を改変すると再び不一致になるため・旧DDLの特徴列を常に検証する
+    const db = makeFakeDb(0);
+    await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
+    const sqls = adapter.getExecutedSqls(db);
+    const v4Sql = sqls.find((s) => s.includes("CREATE TABLE IF NOT EXISTS sensor_verdicts"));
+    expect(v4Sql).toBeDefined();
+    expect(v4Sql).toContain("stationary_gate_active INTEGER NOT NULL");
+    expect(v4Sql).toContain("native_session_id TEXT PRIMARY KEY,");
+    expect(v4Sql).not.toContain("sleep_window_present");
   });
 });
