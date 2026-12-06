@@ -1,0 +1,191 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`ConfirmDialog visible=true のときタイトル・メッセージ・確認/キャンセルの2ボタンを描画する 1`] = `
+<Modal
+  animationType="none"
+  onRequestClose={[MockFunction]}
+  transparent={true}
+  visible={true}
+>
+  <View
+    style={
+      {
+        "alignItems": "center",
+        "backgroundColor": "rgba(15, 20, 32, 0.8)",
+        "flex": 1,
+        "justifyContent": "center",
+        "padding": 24,
+      }
+    }
+  >
+    <View
+      style={
+        {
+          "backgroundColor": "#1A2233",
+          "borderRadius": 12,
+          "maxWidth": 360,
+          "padding": 16,
+          "width": "100%",
+        }
+      }
+    >
+      <View
+        style={
+          {
+            "backgroundColor": "#E05252",
+            "borderRadius": 11,
+            "height": 4,
+            "marginBottom": 12,
+          }
+        }
+      />
+      <Text
+        style={
+          {
+            "color": "#E8ECF4",
+            "fontSize": 18,
+            "fontWeight": "700",
+          }
+        }
+      >
+        セッションを削除
+      </Text>
+      <Text
+        style={
+          {
+            "color": "#E8ECF4",
+            "fontSize": 16,
+            "marginTop": 8,
+          }
+        }
+      >
+        この記録と校正データも削除されます。
+      </Text>
+      <View
+        style={
+          {
+            "flexDirection": "row",
+            "gap": 8,
+            "marginTop": 24,
+          }
+        }
+      >
+        <View
+          accessibilityState={
+            {
+              "busy": undefined,
+              "checked": undefined,
+              "disabled": undefined,
+              "expanded": undefined,
+              "selected": undefined,
+            }
+          }
+          accessibilityValue={
+            {
+              "max": undefined,
+              "min": undefined,
+              "now": undefined,
+              "text": undefined,
+            }
+          }
+          accessible={true}
+          collapsable={false}
+          focusable={true}
+          onBlur={[Function]}
+          onClick={[Function]}
+          onFocus={[Function]}
+          onResponderGrant={[Function]}
+          onResponderMove={[Function]}
+          onResponderRelease={[Function]}
+          onResponderTerminate={[Function]}
+          onResponderTerminationRequest={[Function]}
+          onStartShouldSetResponder={[Function]}
+          style={
+            [
+              {
+                "alignItems": "center",
+                "borderRadius": 12,
+                "borderWidth": 1,
+                "flex": 1,
+                "padding": 12,
+              },
+              {
+                "borderColor": "#8A94AC",
+              },
+            ]
+          }
+          testID="confirm-dialog-cancel"
+        >
+          <Text
+            style={
+              {
+                "color": "#8A94AC",
+                "fontSize": 16,
+              }
+            }
+          >
+            キャンセル
+          </Text>
+        </View>
+        <View
+          accessibilityState={
+            {
+              "busy": undefined,
+              "checked": undefined,
+              "disabled": undefined,
+              "expanded": undefined,
+              "selected": undefined,
+            }
+          }
+          accessibilityValue={
+            {
+              "max": undefined,
+              "min": undefined,
+              "now": undefined,
+              "text": undefined,
+            }
+          }
+          accessible={true}
+          collapsable={false}
+          focusable={true}
+          onBlur={[Function]}
+          onClick={[Function]}
+          onFocus={[Function]}
+          onResponderGrant={[Function]}
+          onResponderMove={[Function]}
+          onResponderRelease={[Function]}
+          onResponderTerminate={[Function]}
+          onResponderTerminationRequest={[Function]}
+          onStartShouldSetResponder={[Function]}
+          style={
+            [
+              {
+                "alignItems": "center",
+                "borderRadius": 12,
+                "borderWidth": 1,
+                "flex": 1,
+                "padding": 12,
+              },
+              {
+                "borderColor": "#E05252",
+              },
+            ]
+          }
+          testID="confirm-dialog-confirm"
+        >
+          <Text
+            style={
+              {
+                "color": "#E05252",
+                "fontSize": 16,
+              }
+            }
+          >
+            削除する
+          </Text>
+        </View>
+      </View>
+    </View>
+  </View>
+</Modal>
+`;

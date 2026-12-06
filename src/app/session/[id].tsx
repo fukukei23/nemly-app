@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 
 import {
   listSessions,
@@ -10,6 +10,7 @@ import {
   type SleepStageRow,
   type StagePhase,
 } from '@/lib/repository';
+import { DeleteSessionSection } from '@/components/session/DeleteSessionSection';
 import { ScoreGauge } from '@/components/ui/ScoreGauge';
 import { MetricGauge } from '@/components/ui/MetricGauge';
 import { HypnogramBar } from '@/components/ui/HypnogramBar';
@@ -120,6 +121,10 @@ export default function SessionDetailScreen() {
         <RatioRow phase="LIGHT" ratio={session.lightRatio} />
         <RatioRow phase="REM" ratio={session.remRatio} />
         <RatioRow phase="AWAKE" ratio={session.awakeRatio} />
+
+        {session.id != null && (
+          <DeleteSessionSection sessionId={session.id} onDeleted={() => router.back()} />
+        )}
       </View>
     </SafeAreaView>
   );

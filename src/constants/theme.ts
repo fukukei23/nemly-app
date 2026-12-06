@@ -7,6 +7,7 @@ export const theme = {
     textSub: "#8A94AC",
     accent: "#7C6FF0",
     gold: "#F0D080",
+    danger: "#E05252",
     phase: {
       DEEP: "#3B4FA0",
       LIGHT: "#4A5A78",

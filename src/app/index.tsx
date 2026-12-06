@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 
 import { listSessions, type SessionRecord } from '@/lib/repository';
 import { initializeSqliteRepositoryAsync } from '@/lib/sqliteRepository';
@@ -158,6 +158,14 @@ export default function SessionListScreen() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 画面復帰時（削除後の back・import 画面からの戻り等）にリストを再ロードする
+  // マウント時ロードだけだと一覧が古いままになる（2026-12-06 §9検証での表示漏れ実測と同根）
+  useFocusEffect(
+    useCallback(() => {
+      void refreshSessions();
+    }, []),
+  );
 
   // 機能C: AppState復帰時も同チェック（タイマー自動停止はJSをトリガーにしないため）
   useEffect(() => {
