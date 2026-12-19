@@ -35,6 +35,9 @@ class AutoTrackController(
 
   private var lastBandKey = ""
 
+  // ゼロ夜評価（fail条件6・MLR r1 or指摘のService接続漏れ対策）: 帯切替時に自動評価する
+  private var autoSavedInBand = false
+
   // 起床検知（OR合成）
   private var highActCount = 0          // 5分窓=30窓の高活動フラグ数
   private var screenOnStreak = 0        // 画面ON継続窓数
@@ -59,8 +62,11 @@ class AutoTrackController(
   /** Service がセッションを終えた（破棄/停止を反映）直後に呼ぶ */
   fun notifyAutoEnded(endMs: Long) { discardAtMs = endMs; coolDown = true }
 
-  /** 自動停止（起床検知）ではクールダウンに入れない */
-  fun notifyAutoStoppedByWake(endMs: Long) { coolDown = false }
+  /** 自動停止（起床検知）ではクールダウンに入れない・ゼロ夜評価の材料として保存済みを記録 */
+  fun notifyAutoStoppedByWake(endMs: Long) { coolDown = false; autoSavedInBand = true }
+
+  /** 手動セッション保存時もゼロ夜評価の材料とする（fail条件6・保存が1件でもあればゼロ夜でない） */
+  fun notifySessionSaved() { autoSavedInBand = true }
 
   private fun bandKeyOf(ms: Long): String {
     val c = java.util.Calendar.getInstance()
@@ -85,9 +91,11 @@ class AutoTrackController(
   fun zeroNightStreak(): Int = zeroNightStreak
 
   fun onWindow(w: WindowInput): Decision {
-    // 翌睡眠帯への切り替えで静観解除・カウンタリセット
+    // 翌睡眠帯への切り替えで静観解除・カウンタリセット・ゼロ夜評価（fail条件6の契約源）
     val key = bandKeyOf(w.tsMs)
     if (lastBandKey.isNotEmpty() && key != lastBandKey) {
+      zeroNightStreak = if (autoSavedInBand) 0 else zeroNightStreak + 1
+      autoSavedInBand = false
       lastBandKey = key
       cyclesInBand = 0
       reviveUsed = false
@@ -144,9 +152,12 @@ class AutoTrackController(
       return Decision.NONE
     }
 
-    // クールダウン: 起床動作（活動+画面ON）で即解除・それ以外は待つ
+    // クールダウン: 起床動作（活動+画面ON）で即解除・cooldownMinutes 経過でも時間解除
+    //（MLR r1 GLM指摘・破棄後に再び静止し続けると画面ONが発生せず永久滞留=データゼロ夜対策）
     if (coolDown) {
-      if (!w.isStill && w.screenOn) { coolDown = false }
+      if ((!w.isStill && w.screenOn) ||
+        w.tsMs - discardAtMs >= params.cooldownMinutes * 60_000L
+      ) { coolDown = false }
       else return Decision.NONE
     }
 

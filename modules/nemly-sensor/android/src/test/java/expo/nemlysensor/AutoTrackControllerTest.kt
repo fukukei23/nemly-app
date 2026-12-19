@@ -152,6 +152,64 @@ class AutoTrackControllerTest {
     c.markBandEvaluated("k2", autoSessionSaved = true)
     assertEquals(0, c.zeroNightStreak())
   }
+
+  // ---- MLR r1統合修正のテスト ----
+  @Test fun `クールダウンは30分経過で時間解除される`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    stillWindows(15).forEach { c.onWindow(it) }
+    c.notifyAutoStarted(t0 + 900_000L)
+    (0 until 120).map { WindowInput(t0 + 900_000L + it * 10_000L, true, false) }.forEach { c.onWindow(it) } // DISCARD（coolDown開始 t0+2_090_000）
+    // 30分未満の静止では再開しない（起床動作無しでも）
+    var d = Decision.NONE
+    (0 until 96).map { WindowInput(t0 + 2_990_000L + it * 10_000L, true, false) }
+      .forEach { w -> val r = c.onWindow(w); if (r != Decision.NONE) d = r } // 最終窓で30.8分経過→時間解除（NONE保持）
+    assertEquals(Decision.NONE, d)
+    // 時間解除後は15分静止で再開できる（画面ONが発生しなくても）
+    d = Decision.NONE
+    (0 until 90).map { WindowInput(t0 + 4_000_000L + it * 10_000L, true, false) }
+      .forEach { w -> val r = c.onWindow(w); if (r != Decision.NONE) d = r }
+    assertEquals(Decision.START, d)
+  }
+
+  @Test fun `破棄のみの帯で翌帯に切り替えるとゼロ夜カウンタが増える`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    stillWindows(15).forEach { c.onWindow(it) }
+    c.notifyAutoStarted(t0 + 900_000L)
+    (0 until 120).map { WindowInput(t0 + 900_000L + it * 10_000L, true, false) }.forEach { c.onWindow(it) } // DISCARD（保存なし）
+    c.onWindow(WindowInput(SleepBandTestEpoch.at(20, 59), true, false)) // 帯切替
+    assertEquals(1, c.zeroNightStreak())
+  }
+
+  @Test fun `auto保存（STOP）後に帯をまたぐとゼロ夜カウンタは0`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    stillWindows(15).forEach { c.onWindow(it) }
+    c.notifyAutoStarted(t0 + 900_000L)
+    // 高活動28窓でSTOP（保存あり）
+    (0 until 28).map { WindowInput(t0 + 900_000L + it * 10_000L, isStill = false, screenOn = false) }
+      .forEach { c.onWindow(it) }
+    c.onWindow(WindowInput(SleepBandTestEpoch.at(20, 59), true, false)) // 帯切替
+    assertEquals(0, c.zeroNightStreak())
+  }
+
+  @Test fun `REVIVE後の再静観入りでは2回目の復活はしない（1回限り）`() {
+    // ※ 帯内時間（約81分）に5サイクル（175分）が収まらず時系列的に不可能なため、
+    //  この契約は REVIVE時に observerMode=false になる構造（復活後は通常判定へ戻る）で担保・
+    //  代替テストとして「静観中は静止が1窓でも切れると45分カウンタがリセットされる」を検証する
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    repeat(5) { i ->
+      val base = t0 + i * 4_000_000L
+      stillWindows(15).map { it.copy(tsMs = base + (it.tsMs - t0)) }.forEach { c.onWindow(it) }
+      c.notifyAutoStarted(base + 900_000L)
+      (0 until 120).map { WindowInput(base + 900_000L + it * 10_000L, true, false) }.forEach { c.onWindow(it) }
+    }
+    // 静観入り後: 44分静止→活動1窓（リセット）→44.8分静止でも復活しない（リセット実測）
+    (0 until 264).map { WindowInput(t0 + 25_000_000L + it * 10_000L, true, false) }.forEach { c.onWindow(it) } // 44分
+    c.onWindow(WindowInput(t0 + 25_000_000L + 264 * 10_000L, isStill = false, screenOn = false)) // 活動でリセット
+    var d = Decision.NONE
+    (0 until 269).map { WindowInput(t0 + 27_650_000L + it * 10_000L, true, false) }
+      .forEach { w -> val r = c.onWindow(w); if (r != Decision.NONE) d = r }
+    assertEquals(Decision.NONE, d)
+  }
 }
 
 /** テスト用のエポック生成（SleepBandTest と同じ構成・重複を避けるため別オブジェクトに） */

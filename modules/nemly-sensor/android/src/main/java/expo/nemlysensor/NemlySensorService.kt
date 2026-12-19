@@ -222,9 +222,14 @@ class NemlySensorService : Service(), SensorEventListener {
     if (mode == Mode.RECORDING_MANUAL || mode == Mode.RECORDING_AUTO) {
       commitSession(reason)
       if (mode == Mode.RECORDING_AUTO) controller.notifyAutoStoppedByWake(System.currentTimeMillis())
+      // 手動保存もゼロ夜評価の材料にする（fail条件6・保存が1件でもあればゼロ夜でない）
+      controller.notifySessionSaved()
       controller.setManualRecording(false)
       mode = Mode.MONITOR
       persistMode()
+      // MLR r1 GLM指摘: isRunning を false に戻さないと onStartCommand の
+      // `if (isRunning) return START_STICKY` で以後の開始要求が握り潰される
+      isRunning = false
     }
     val prefs = getSharedPreferences(PREF_AUTOTRACK_NAME, Context.MODE_PRIVATE)
     if (prefs.getBoolean("auto_track_enabled", true) && monitoringActive) {
