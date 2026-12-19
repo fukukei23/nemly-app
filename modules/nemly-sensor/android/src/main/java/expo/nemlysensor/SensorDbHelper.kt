@@ -90,7 +90,7 @@ class SensorDbHelper private constructor(context: Context, dbName: String = "amp
       writableDatabase.insertWithOnConflict("samples", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
     }
 
-  fun startSession(sessionId: String, startedAtMs: Long) = withLockRetry {
+  fun startSession(sessionId: String, startedAtMs: Long, origin: String = "manual") = withLockRetry {
     val cv = ContentValues().apply {
       put("session_id", sessionId)
       put("started_at_ms", startedAtMs)
@@ -98,8 +98,23 @@ class SensorDbHelper private constructor(context: Context, dbName: String = "amp
       putNull("end_reason")
       put("status", "recording")
       put("retry_count", 0)
+      put("origin", origin)
     }
     writableDatabase.insertWithOnConflict("native_sessions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+  }
+
+  /** 自動記録の破棄（spec §5・samples+native_sessions を両方削除=INSERT スキップと同効果・テレメトリは別途書く） */
+  fun discardSession(sessionId: String): Boolean = withLockRetry {
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+      db.delete("samples", "session_id = ?", arrayOf(sessionId))
+      db.delete("native_sessions", "session_id = ?", arrayOf(sessionId))
+      db.setTransactionSuccessful()
+      true
+    } finally {
+      db.endTransaction()
+    }
   }
 
   fun finishSession(sessionId: String, endedAtMs: Long, reason: String) = withLockRetry {
