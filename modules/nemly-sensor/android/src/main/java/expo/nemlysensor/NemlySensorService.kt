@@ -84,6 +84,14 @@ class NemlySensorService : Service(), SensorEventListener {
     @Volatile
     var currentMode = Mode.MANUAL_OFF.name
       private set
+
+    /** 静観モード中か（UIの「一時抑制中」バッジ・getStatus から読む） */
+    @Volatile
+    var isObserverMode = false
+      private set
+
+    /** 静観フラグの静的反映（handleDecision の ENTER/EXIT/REVIVE から呼ぶ） */
+    fun publishObserver(v: Boolean) { isObserverMode = v }
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -262,9 +270,18 @@ class NemlySensorService : Service(), SensorEventListener {
       }
       Decision.DISCARD -> discardAutoSession()
       Decision.STOP -> stopAutoSession("wake")
-      Decision.ENTER_OBSERVER -> startForegroundCompat(notifyText("Nemly 自動検知 一時抑制中"))
-      Decision.EXIT_OBSERVER -> startForegroundCompat(notifyText("Nemly 自動記録待機中"))
-      Decision.REVIVE -> startForegroundCompat(notifyText("Nemly 自動記録待機中"))
+      Decision.ENTER_OBSERVER -> {
+        publishObserver(true)
+        startForegroundCompat(notifyText("Nemly 自動検知 一時抑制中"))
+      }
+      Decision.EXIT_OBSERVER -> {
+        publishObserver(false)
+        startForegroundCompat(notifyText("Nemly 自動記録待機中"))
+      }
+      Decision.REVIVE -> {
+        publishObserver(false)
+        startForegroundCompat(notifyText("Nemly 自動記録待機中"))
+      }
       Decision.NONE -> {}
     }
   }

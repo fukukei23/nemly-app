@@ -98,7 +98,7 @@ class NemlySensorModule : Module() {
     }
 
     Function("getStatus") {
-      "{\"status\":\"${NemlySensorService.lastStatus}\",\"sessionId\":\"${NemlySensorService.lastSessionId}\"}"
+      "{\"status\":\"${NemlySensorService.lastStatus}\",\"sessionId\":\"${NemlySensorService.lastSessionId}\",\"mode\":\"${NemlySensorService.currentMode}\",\"observer\":\"${NemlySensorService.isObserverMode}\"}"
     }
 
     // golden parity 検証用（Task 7 Step 2 の JVM test と同一式の実機確認・debug 用途のみ）

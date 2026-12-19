@@ -27,10 +27,21 @@ import {
 } from '@/lib/sensor/importGuard';
 import { SessionCard } from '@/components/ui/SessionCard';
 import { ResultDialog, type ResultTone } from '@/components/ui/ResultDialog';
+import { confirmSwitchToManual } from '@/components/AutoTrackDialog';
 import { theme } from '@/constants/theme';
 
 /** 昼寝ショートカットのタイマー（分・機能C） */
 const NAP_MINUTES = [30, 60, 90] as const;
+
+/** getStatus の mode/observer を読む（自動記録のUI状態・取得失敗時は無効扱い） */
+function readAutoUiState(): { mode: string; observer: boolean } {
+  try {
+    const parsed = JSON.parse(nativeGetStatus()) as { mode?: string; observer?: string };
+    return { mode: parsed.mode ?? 'MANUAL_OFF', observer: parsed.observer === 'true' };
+  } catch {
+    return { mode: 'MANUAL_OFF', observer: false };
+  }
+}
 
 type ResultDialogState = {
   title: string;
@@ -60,6 +71,11 @@ export default function SessionListScreen() {
   /** 設計書 §4: idle=処理なし / stopping=停止後の取り込み / recovering=起動時・復帰時の回収 */
   const [importPhase, setImportPhase] = useState<ImportPhase>('idle');
   const [dialog, setDialog] = useState<ResultDialogState>(null);
+  /** 自動記録のUI状態（MONITOR時「待機中」バッジ・静観時「一時抑制中」バッジ） */
+  const [autoUi, setAutoUi] = useState<{ mode: string; observer: boolean }>({
+    mode: 'MANUAL_OFF',
+    observer: false,
+  });
   /** 自動取り込み済みのネイティブセッションID（AppState復帰時の二重取り込み防止） */
   const lastImportedRef = useRef('');
   /**
@@ -147,6 +163,7 @@ export default function SessionListScreen() {
     (async () => {
       await initializeSqliteRepositoryAsync();
       await refreshSessions();
+      setAutoUi(readAutoUiState());
       try {
         // 起動時取り込み: 未取り込み（finished）セッションはネイティブDBを直接見る
         //（force-stop後は静的ステータスがidleに戻るためgetStatusでは検知できない・2026-11-03実測）
@@ -171,6 +188,7 @@ export default function SessionListScreen() {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active') return;
+      setAutoUi(readAutoUiState());
       void syncFromNativeStatus(nativeGetStatus());
     });
     return () => sub.remove();
@@ -180,6 +198,18 @@ export default function SessionListScreen() {
   /** ショートカット開始（minutes指定=タイマー自動停止・省略=夜寝） */
   const handleShortcutStart = (minutes?: number) => {
     if (busy || recording) return;
+    // auto記録中の手動開始は確認ダイアログ経由（spec §7・順序厳守: auto終了→手動開始）
+    if (readAutoUiState().mode === 'RECORDING_AUTO') {
+      confirmSwitchToManual(() => {
+        nativeStopRecording();
+        doShortcutStart(minutes);
+      });
+      return;
+    }
+    doShortcutStart(minutes);
+  };
+
+  const doShortcutStart = (minutes?: number) => {
     // MLR r2 GLM#3: ネイティブ起動失敗（error:no_context 等）時にUIだけ計測中表示になるのを防ぐ
     const result = nativeStartRecording(minutes);
     if (result === 'error:importing') {
@@ -196,6 +226,32 @@ export default function SessionListScreen() {
       return;
     }
     setRecording(true);
+  };
+
+  /** メインボタン経由の手動開始（元 handleToggleRecording の開始分岐・夜寝=タイマーなし） */
+  const startManualRecording = async () => {
+    // 計測開始の可否判定（純関数層・MLR指摘の未テスト領域を検証可能にする）
+    const startDecision = decideStart(busy, importPhaseRef.current, nativeIsImporting());
+    if (!startDecision.allowed) return;
+    setBusy(true);
+    try {
+      const result = nativeStartRecording();
+      if (result === 'error:importing') {
+        safeSetDialog({
+          title: '取り込み中です',
+          message: '前回の計測を取り込み中のため開始できません。終わるまでお待ちください。',
+          tone: 'warn',
+        });
+        return;
+      }
+      if (result.startsWith('error:')) {
+        safeSetDialog({ title: '計測を開始できませんでした', message: result, tone: 'fail' });
+        return;
+      }
+      setRecording(true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   /** 停止後の取り込みを裏で走らせる（設計書 §4・fire-and-forget・UI は即復帰する） */
@@ -257,28 +313,15 @@ export default function SessionListScreen() {
   const handleToggleRecording = async () => {
     const stopDecision = decideStop(recording, nativeGetStatus(), nativeGetLastSessionId());
     if (stopDecision.kind === 'ignore') {
-      // 計測開始の可否判定（純関数層・MLR指摘の未テスト領域を検証可能にする）
-      const startDecision = decideStart(busy, importPhaseRef.current, nativeIsImporting());
-      if (!startDecision.allowed) return;
-      setBusy(true);
-      try {
-        const result = nativeStartRecording();
-        if (result === 'error:importing') {
-          safeSetDialog({
-            title: '取り込み中です',
-            message: '前回の計測を取り込み中のため開始できません。終わるまでお待ちください。',
-            tone: 'warn',
-          });
-          return;
-        }
-        if (result.startsWith('error:')) {
-          safeSetDialog({ title: '計測を開始できませんでした', message: result, tone: 'fail' });
-          return;
-        }
-        setRecording(true);
-      } finally {
-        setBusy(false);
+      // auto記録中の手動開始は確認ダイアログ経由（spec §7・順序厳守: auto終了→手動開始）
+      if (readAutoUiState().mode === 'RECORDING_AUTO') {
+        confirmSwitchToManual(() => {
+          nativeStopRecording();
+          void startManualRecording();
+        });
+        return;
       }
+      await startManualRecording();
       return;
     }
     // 設計書 §4: stopRecording は importing 中でも許可（start のみ拒否）
@@ -302,6 +345,11 @@ export default function SessionListScreen() {
       <View style={styles.container}>
         <Text style={styles.title}>Nemly</Text>
         <Text style={styles.today}>{formatToday()}</Text>
+        {autoUi.mode === 'MONITOR' && (
+          <Text style={styles.autoBadge} testID="auto-badge">
+            {autoUi.observer ? '自動検知 一時抑制中' : '自動記録待機中'}
+          </Text>
+        )}
         {importPhase !== 'idle' && (
           <View style={styles.importingRow} testID="importing-row">
             <Text style={styles.importingText}>
@@ -403,6 +451,11 @@ const styles = StyleSheet.create({
     ...theme.typography.sub,
     color: theme.colors.textSub,
     marginTop: theme.spacing.xs,
+    marginBottom: theme.spacing.md,
+  },
+  autoBadge: {
+    ...theme.typography.sub,
+    color: theme.colors.textSub,
     marginBottom: theme.spacing.md,
   },
   emptyText: {
