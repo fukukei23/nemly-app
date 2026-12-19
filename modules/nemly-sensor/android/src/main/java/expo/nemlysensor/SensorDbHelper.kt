@@ -10,10 +10,10 @@ import android.util.Log
 /**
  * ネイティブ専用DB（amplitude.db・spec §4.1）
  * 契約: このファイルに書き込むのは本ヘルパーのみ（expo-sqlite は触らない）
- * WAL + プロセス内単一connection（設計書 §1 singleton）・migration 不要（新規ファイル・v1 固定）
+ * WAL + プロセス内単一connection（設計書 §1 singleton）・v2=自動記録 origin 列（ALTER ADD COLUMN型・データ非破壊）
  */
 class SensorDbHelper private constructor(context: Context, dbName: String = "amplitude.db") :
-  SQLiteOpenHelper(context.applicationContext, dbName, null, 1) {
+  SQLiteOpenHelper(context.applicationContext, dbName, null, 2) {
 
   companion object {
     private const val TAG = "SensorDbHelper"
@@ -42,7 +42,8 @@ class SensorDbHelper private constructor(context: Context, dbName: String = "amp
     db.execSQL(
       "CREATE TABLE IF NOT EXISTS native_sessions (" +
         "session_id TEXT PRIMARY KEY, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER, " +
-        "end_reason TEXT, status TEXT NOT NULL, retry_count INTEGER NOT NULL DEFAULT 0)"
+        "end_reason TEXT, status TEXT NOT NULL, retry_count INTEGER NOT NULL DEFAULT 0, " +
+        "origin TEXT NOT NULL DEFAULT 'manual')"
     )
   }
 
@@ -57,7 +58,12 @@ class SensorDbHelper private constructor(context: Context, dbName: String = "amp
     }
   }
 
-  override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+  override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+    if (oldVersion < 2) {
+      // v2: 自動記録 origin 列（spec §8・既存行は 'manual' が DEFAULT で入る・データ非破壊）
+      db.execSQL("ALTER TABLE native_sessions ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
+    }
+  }
 
   /**
    * 設計書 §1: busy_timeout 満了時は SQLiteDatabaseLockedException で fail-fast。

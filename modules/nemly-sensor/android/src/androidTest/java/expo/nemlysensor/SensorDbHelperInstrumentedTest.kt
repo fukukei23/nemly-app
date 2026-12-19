@@ -144,7 +144,42 @@ class SensorDbHelperInstrumentedTest {
     assertNull(helper.getPendingSessionId())
   }
 
+  // --- v2 migration（origin 列・データ非破壊） ---
+
+  @Test
+  fun v2Migration_keepsExistingRows_andDefaultsManual() {
+    // v1 DB（origin列なし）を手作り→ reopen で onUpgrade → 既存行保持+origin='manual'
+    context.deleteDatabase(MIG_TEST_DB)
+    val c = context.openOrCreateDatabase(MIG_TEST_DB, android.content.Context.MODE_PRIVATE, null)
+    c.execSQL(
+      "CREATE TABLE native_sessions (session_id TEXT PRIMARY KEY, started_at_ms INTEGER NOT NULL, " +
+        "ended_at_ms INTEGER, end_reason TEXT, status TEXT NOT NULL, retry_count INTEGER NOT NULL DEFAULT 0)"
+    )
+    c.execSQL("PRAGMA user_version = 1")
+    c.execSQL("INSERT INTO native_sessions VALUES ('s1', 1, 2, 'timer', 'finished', 0)")
+    c.close()
+    val migHelper = SensorDbHelper.createForTest(context, MIG_TEST_DB)
+    migHelper.writableDatabase.use { db ->
+      val cur = db.rawQuery("SELECT origin FROM native_sessions WHERE session_id='s1'", null)
+      cur.moveToFirst()
+      assertEquals("manual", cur.getString(0))
+      cur.close()
+    }
+    migHelper.close()
+    context.deleteDatabase(MIG_TEST_DB)
+  }
+
+  @Test
+  fun freshCreate_hasOriginColumn() {
+    helper.startSession("s2", 1000L)
+    val cur = helper.writableDatabase.rawQuery("SELECT origin FROM native_sessions WHERE session_id='s2'", null)
+    cur.moveToFirst()
+    assertEquals("manual", cur.getString(0))
+    cur.close()
+  }
+
   companion object {
     private const val TEST_DB = "amplitude_test.db"
+    private const val MIG_TEST_DB = "amplitude_mig_test.db"
   }
 }
