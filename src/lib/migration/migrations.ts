@@ -203,4 +203,15 @@ export const v5: Migration = {
   up: V5_UP,
 };
 
-export const ALL_MIGRATIONS: Migration[] = [v1, v2, v3, v4, v5];
+/**
+ * v6: sleep_sessions に origin 列追加（2026-12-19 nemly自動記録・spec §8）
+ * - A案方式（12-06正典）: ALTER TABLE ADD COLUMN 型・fail-fast・データ非破壊
+ * - 既存行は 'manual' が DEFAULT で入る（手動記録セッションの互換）
+ */
+export const v6: Migration = {
+  version: 6,
+  name: "v6: sleep_sessions origin 列追加（autotrack・ALTER ADD COLUMN型）",
+  up: `ALTER TABLE sleep_sessions ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'`.trim(),
+};
+
+export const ALL_MIGRATIONS: Migration[] = [v1, v2, v3, v4, v5, v6];

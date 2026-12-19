@@ -9,7 +9,7 @@
 
 import { createFakeAdapter, type TestingSQLiteAdapter } from "../sqliteAdapter";
 import { migrationRunner } from "../migrationRunner";
-import { v1, v2, v3, v4, v5, ALL_MIGRATIONS } from "../migrations";
+import { v1, v2, v3, v4, v5, v6, ALL_MIGRATIONS } from "../migrations";
 import type { Migration } from "../migrations";
 import { createHash } from "crypto";
 
@@ -370,10 +370,10 @@ describe("migrationRunner (Day 4)", () => {
 });
 
 describe("v2 migration", () => {
-  test("v1+v2+v3+v4+v5 を適用し user_version=5 になる", async () => {
+  test("v1+v2+v3+v4+v5+v6 を適用し user_version=6 になる", async () => {
     const db = makeFakeDb(0);
     await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
-    expect(await adapter.getUserVersion(db)).toBe(5);
+    expect(await adapter.getUserVersion(db)).toBe(6);
   });
 
   test("v2 適用で amplitude_samples と sleep_sessions のメタ列 DDL が実行される", async () => {
@@ -390,7 +390,7 @@ describe("v2 migration", () => {
     const db = makeFakeDb(0);
     await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
     const rows = await adapter.getMigrations(db);
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(6);
     expect(rows[1]).toMatchObject({ version: 2, name: v2.name });
     expect(rows[1].checksum).toBe(await adapter.checksumOfAsync(v2.up));
     expect(rows[2]).toMatchObject({ version: 3, name: v3.name });
@@ -416,12 +416,12 @@ describe("v2 migration", () => {
     expect(sqls.some((s) => s.includes("verdict TEXT NOT NULL CHECK"))).toBe(true);
   });
 
-  test("v3 相当の既存 DB（user_version=3）から v4+v5 へのアップグレードパス〔MLR r1 or1#7〕", async () => {
+  test("v3 相当の既存 DB（user_version=3）から v4+v5+v6 へのアップグレードパス〔MLR r1 or1#7〕", async () => {
     const db = makeFakeDb(3, { hasV1Table: true });
     await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
-    expect(await adapter.getUserVersion(db)).toBe(5);
+    expect(await adapter.getUserVersion(db)).toBe(6);
     const sqls = adapter.getExecutedSqls(db);
-    // v1〜v3 の DDL は再実行されず・v4+v5 のみ適用される（冪等）
+    // v1〜v3 の DDL は再実行されず・v4+v5+v6 のみ適用される（冪等）
     expect(sqls.some((s) => s.includes("CREATE TABLE IF NOT EXISTS sensor_verdicts"))).toBe(true);
     expect(sqls.some((s) => s.includes("CREATE TABLE IF NOT EXISTS sleep_sessions"))).toBe(false);
   });
@@ -458,5 +458,32 @@ describe("v2 migration", () => {
     expect(v4Sql).toContain("stationary_gate_active INTEGER NOT NULL");
     expect(v4Sql).toContain("native_session_id TEXT PRIMARY KEY,");
     expect(v4Sql).not.toContain("sleep_window_present");
+  });
+});
+// ---- v6 migration (autotrack origin・2026-12-19) ----
+
+describe("v6 migration (autotrack origin)", () => {
+  test("v6 を適用し user_version=6 になる", async () => {
+    const db = makeFakeDb(0);
+    await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
+    expect(await adapter.getUserVersion(db)).toBe(6);
+  });
+
+  test("sleep_sessions へ ALTER TABLE ADD COLUMN origin（DEFAULT 'manual'）が実行される", async () => {
+    const db = makeFakeDb(0);
+    await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
+    const sqls = adapter.getExecutedSqls(db);
+    expect(
+      sqls.some((s) => s.includes("ALTER TABLE sleep_sessions ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'"))
+    ).toBe(true);
+  });
+
+  test("checksum が schema_migrations に記録される", async () => {
+    const db = makeFakeDb(0);
+    await migrationRunner.run(db, ALL_MIGRATIONS, adapter);
+    const rows = await adapter.getMigrations(db);
+    const v6row = rows.find((r) => r.version === 6);
+    expect(v6row).toBeDefined();
+    expect(v6row!.checksum).toBe(await adapter.checksumOfAsync(v6.up));
   });
 });
