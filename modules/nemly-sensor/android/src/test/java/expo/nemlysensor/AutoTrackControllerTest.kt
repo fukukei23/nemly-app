@@ -58,6 +58,68 @@ class AutoTrackControllerTest {
     stillWindows(15).forEach { d = c.onWindow(it) }
     assertEquals(Decision.NONE, d)
   }
+
+  // ---- Task 4: 破棄・クールダウン・上限・静観 ----
+  @Test fun `自動開始後20分完全静止で破棄判定`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    stillWindows(15).forEach { c.onWindow(it) } // START
+    c.notifyAutoStarted(t0 + 900_000L)
+    var d = Decision.NONE
+    (0 until 120).map { WindowInput(t0 + 900_000L + it * 10_000L, true, false) }.forEach { d = c.onWindow(it) }
+    assertEquals(Decision.DISCARD, d)
+  }
+
+  @Test fun `破棄後はクールダウン30分・起床動作で即解除`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    stillWindows(15).forEach { c.onWindow(it) }
+    c.notifyAutoStarted(t0 + 900_000L)
+    (0 until 120).map { WindowInput(t0 + 900_000L + it * 10_000L, true, false) }.forEach { c.onWindow(it) } // DISCARD
+    // クールダウン中: 静止が続いても再開しない
+    var d = Decision.NONE
+    (0 until 90).map { WindowInput(t0 + 2_100_000L + it * 10_000L, true, false) }.forEach { d = c.onWindow(it) }
+    assertEquals(Decision.NONE, d)
+    // 起床動作（活動+画面ON）で即解除
+    d = c.onWindow(WindowInput(t0 + 3_000_000L, isStill = false, screenOn = true))
+    assertEquals(Decision.NONE, d) // 解除自体はNONE・内部状態が変わる
+    d = Decision.NONE
+    (0 until 90).map { WindowInput(t0 + 3_100_000L + it * 10_000L, true, false) }.forEach { d = c.onWindow(it) }
+    assertEquals(Decision.START, d) // 解除後は15分静止で再開
+  }
+
+  @Test fun `サイクル上限5回で静観モード入り・45分静止で1回限り復活`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    var last = Decision.NONE
+    repeat(5) { i ->
+      val base = t0 + i * 4_000_000L
+      var d0 = Decision.NONE
+      stillWindows(15).map { it.copy(tsMs = base + (it.tsMs - t0)) }.forEach { d0 = c.onWindow(it) }
+      c.notifyAutoStarted(base + 900_000L)
+      (0 until 120).map { WindowInput(base + 900_000L + it * 10_000L, true, false) }.forEach { d0 = c.onWindow(it) }
+      last = d0
+    }
+    assertEquals(Decision.ENTER_OBSERVER, last) // 5回目の破棄で静観入り
+    // 静観中: 45分完全静止で1回限り復活（REVIVE）
+    var d = Decision.NONE
+    (0 until 270).map { WindowInput(t0 + 25_000_000L + it * 10_000L, true, false) }.forEach { d = c.onWindow(it) }
+    assertEquals(Decision.REVIVE, d)
+    // 復活後のSTARTは通常どおり（REVIVEは1回限り・帯内時刻）
+    d = Decision.NONE
+    stillWindows(15).map { it.copy(tsMs = t0 + 28_000_000L + (it.tsMs - t0)) }.forEach { d = c.onWindow(it) }
+    assertEquals(Decision.START, d)
+  }
+
+  @Test fun `静観モードは翌睡眠帯開始で解除（帯外窓で解除される）`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    repeat(5) { i ->
+      val base = t0 + i * 4_000_000L
+      stillWindows(15).map { it.copy(tsMs = base + (it.tsMs - t0)) }.forEach { c.onWindow(it) }
+      c.notifyAutoStarted(base + 900_000L)
+      (0 until 120).map { WindowInput(base + 900_000L + it * 10_000L, true, false) }.forEach { c.onWindow(it) }
+    }
+    // 翌 20:59（帯外）を通過 → 解除
+    val d = c.onWindow(WindowInput(SleepBandTestEpoch.at(20, 59), true, false))
+    assertEquals(Decision.EXIT_OBSERVER, d)
+  }
 }
 
 /** テスト用のエポック生成（SleepBandTest と同じ構成・重複を避けるため別オブジェクトに） */
