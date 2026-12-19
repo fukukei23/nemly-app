@@ -32,6 +32,8 @@ export interface SeriesMeta {
   endReason: string; // user_stop | system
   // spec §2 status 遷移表（recording→finished→importing→imported/import_failed）
   status: "recording" | "finished" | "importing" | "imported" | "import_failed" | "failed";
+  /** 自動記録由来か（v6列・省略時は 'manual' 相当・ネイティブ pullSeries が伝播する） */
+  origin?: "auto" | "manual";
 }
 
 /** fail判定の結果（spec §8 rubric・判定は failCheck.ts のみで行う） */

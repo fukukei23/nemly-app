@@ -46,6 +46,11 @@ export interface SessionRecord {
    * 防御層で拒否する（spec §6 重複防止3層）。
    */
   nativeSessionId?: string;
+  /**
+   * 自動記録由来か（v6列・sleep_sessions.origin・spec §8）。
+   * 省略時は 'manual'（既存行の DEFAULT と整合）。
+   */
+  origin?: "auto" | "manual";
 }
 
 /** 同一 native_session_id の再 insert（insert 後 kill の次回回収で冪等に拾う契約） */

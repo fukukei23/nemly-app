@@ -151,13 +151,13 @@ class SensorDbHelper private constructor(context: Context, dbName: String = "amp
     }
     sb.append("]")
     val meta = db.rawQuery(
-      "SELECT started_at_ms, ended_at_ms, end_reason, status FROM native_sessions WHERE session_id = ?",
+      "SELECT started_at_ms, ended_at_ms, end_reason, status, origin FROM native_sessions WHERE session_id = ?",
       arrayOf(sessionId)
     ).use { c ->
       if (c.moveToFirst()) {
         val ended = if (c.isNull(1)) "null" else c.getLong(1).toString()
         val reason = c.getString(2) ?: "null"
-        "{\"sessionId\":\"$sessionId\",\"startedAtMs\":${c.getLong(0)},\"endedAtMs\":$ended,\"endReason\":\"$reason\",\"status\":\"${c.getString(3)}\"}"
+        "{\"sessionId\":\"$sessionId\",\"startedAtMs\":${c.getLong(0)},\"endedAtMs\":$ended,\"endReason\":\"$reason\",\"status\":\"${c.getString(3)}\",\"origin\":\"${c.getString(4)}\"}"
       } else "{}"
     }
     Pair(sb.toString(), meta)

@@ -253,19 +253,20 @@ function makeFakeDb(userVersion = 0): any {
 }
 
 describe("SQLiteRepository (migration framework 経由)", () => {
-  test("constructor で migrationRunner が走り v1+v2+v3+v4+v5 が適用される（新規 DB）", async () => {
+  test("constructor で migrationRunner が走り v1〜v6 が適用される（新規 DB）", async () => {
     const db = makeFakeDb(0);
     const adapter = createFakeAdapter();
     const repo = new SQLiteRepository(db, adapter);
     await repo.countSessions(); // ready 待ちを兼ねる
-    expect(await adapter.getUserVersion(db)).toBe(5);
+    expect(await adapter.getUserVersion(db)).toBe(6);
     const rows = await adapter.getMigrations(db);
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(6);
     expect(rows[0].version).toBe(1);
     expect(rows[1].version).toBe(2);
     expect(rows[2].version).toBe(3);
     expect(rows[3].version).toBe(4);
     expect(rows[4].version).toBe(5);
+    expect(rows[5].version).toBe(6);
   });
 
   test("同一 native_session_id の再 insert は DuplicateNativeSessionError（spec §6①③・UNIQUE 冪等）", async () => {

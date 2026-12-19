@@ -147,6 +147,7 @@ export async function importSensorSession(
           gapCount: summary.gaps.length,
           endReason: meta.endReason,
           nativeSessionId: meta.sessionId,
+          origin: meta.origin,
         },
         analysis.stages
       );

@@ -29,7 +29,7 @@ import { ALL_MIGRATIONS } from "./migration/migrations";
 import { migrationRunner } from "./migration/migrationRunner";
 import { createExpoSqliteAdapter, type SQLiteAdapter } from "./migration/sqliteAdapter";
 
-const SESSION_COLS = "id, start_ms, end_ms, sample_count, deep_ratio, light_ratio, rem_ratio, awake_ratio, score, source, created_at, valid_ratio, gap_count, end_reason, native_session_id";
+const SESSION_COLS = "id, start_ms, end_ms, sample_count, deep_ratio, light_ratio, rem_ratio, awake_ratio, score, source, created_at, valid_ratio, gap_count, end_reason, native_session_id, origin";
 
 /** RM-2 比較用: reasons を順序非依存に正規化する（MLR r1 or1#3・判定改版での順序変化で誤警告しない） */
 function normReasonsJson(raw: unknown): string {
@@ -58,6 +58,7 @@ function rowToSession(row: any): SessionRecord {
     gapCount: row.gap_count ?? undefined,
     endReason: row.end_reason ?? undefined,
     nativeSessionId: row.native_session_id ?? undefined,
+    origin: row.origin ?? undefined,
   };
 }
 
@@ -84,7 +85,7 @@ export class SQLiteRepository implements Repository {
     // SDK57 契約: tx 内のクエリは txn オブジェクトで実行必須。
     return this.db.withExclusiveTransactionAsync(async (tx: any) => {
       const result = await tx.runAsync(
-        "INSERT INTO sleep_sessions (start_ms, end_ms, sample_count, deep_ratio, light_ratio, rem_ratio, awake_ratio, score, source, created_at, valid_ratio, gap_count, end_reason, native_session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sleep_sessions (start_ms, end_ms, sample_count, deep_ratio, light_ratio, rem_ratio, awake_ratio, score, source, created_at, valid_ratio, gap_count, end_reason, native_session_id, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
           session.startMs,
           session.endMs,
@@ -100,6 +101,7 @@ export class SQLiteRepository implements Repository {
           session.gapCount ?? null,
           session.endReason ?? null,
           session.nativeSessionId ?? null,
+          session.origin ?? null,
         ]
       );
       const insertedId = result.lastInsertRowId as number;
