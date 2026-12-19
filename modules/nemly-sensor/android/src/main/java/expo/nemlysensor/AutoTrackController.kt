@@ -40,6 +40,7 @@ class AutoTrackController(
 
   // 起床検知（OR合成）
   private var highActCount = 0          // 5分窓=30窓の高活動フラグ数
+  private val highActNeed = Math.ceil(30 * params.highActivityRateThreshold).toInt() // しきい値0.9なら27/30
   private var screenOnStreak = 0        // 画面ON継続窓数
   private val screenOnNeed = params.screenOnWakeMinutes * 6
 
@@ -111,7 +112,7 @@ class AutoTrackController(
     if (autoStartMs != 0L) {
       // 起床検知（OR合成）: 高活動率 or 画面ON継続
       if (w.isStill) highActCount = 0 else highActCount++
-      if (highActCount >= 28) { // 5分窓で高活動率>=28/30
+      if (highActCount >= highActNeed) { // 5分窓で高活動率>=しきい値（0.9なら27/30・Phase 2校正対象）
         highActCount = 0
         autoStartMs = 0L
         notifyAutoStoppedByWake(w.tsMs)
