@@ -35,6 +35,14 @@ class AutoTrackController(
 
   private var lastBandKey = ""
 
+  // 起床検知（OR合成）
+  private var highActCount = 0          // 5分窓=30窓の高活動フラグ数
+  private var screenOnStreak = 0        // 画面ON継続窓数
+  private val screenOnNeed = params.screenOnWakeMinutes * 6
+
+  // データゼロ夜（fail条件6）
+  private var zeroNightStreak = 0
+
   // 手動記録フラグ（Service が start/stop に合わせて setManualRecording を呼ぶ）
   private var manualRecording = false
 
@@ -67,6 +75,15 @@ class AutoTrackController(
   fun cyclesInBand(): Int = cyclesInBand
   fun discardCount(): Int = cyclesInBand
 
+  fun bandKeyForTest(ms: Long): String = bandKeyOf(ms)
+
+  /** Service が睡眠帯を締めた時（帯終了 or アプリ起動時の前晩評価）に呼ぶ */
+  fun markBandEvaluated(bandKey: String, autoSessionSaved: Boolean) {
+    zeroNightStreak = if (autoSessionSaved) 0 else zeroNightStreak + 1
+  }
+
+  fun zeroNightStreak(): Int = zeroNightStreak
+
   fun onWindow(w: WindowInput): Decision {
     // 翌睡眠帯への切り替えで静観解除・カウンタリセット
     val key = bandKeyOf(w.tsMs)
@@ -82,8 +99,23 @@ class AutoTrackController(
       return Decision.NONE
     }
 
-    // RECORDING(auto) 中: 20分完全静止→破棄
+    // RECORDING(auto) 中: 起床検知（OR合成）→ 20分完全静止→破棄
     if (autoStartMs != 0L) {
+      // 起床検知（OR合成）: 高活動率 or 画面ON継続
+      if (w.isStill) highActCount = 0 else highActCount++
+      if (highActCount >= 28) { // 5分窓で高活動率>=28/30
+        highActCount = 0
+        autoStartMs = 0L
+        notifyAutoStoppedByWake(w.tsMs)
+        return Decision.STOP
+      }
+      if (w.screenOn) screenOnStreak++ else screenOnStreak = 0
+      if (screenOnStreak >= screenOnNeed) {
+        screenOnStreak = 0
+        autoStartMs = 0L
+        notifyAutoStoppedByWake(w.tsMs)
+        return Decision.STOP
+      }
       if (w.isStill && !w.screenOn) autoStillCount++ else autoStillCount = 0
       if (autoStillCount >= discardNeed) {
         autoStartMs = 0L

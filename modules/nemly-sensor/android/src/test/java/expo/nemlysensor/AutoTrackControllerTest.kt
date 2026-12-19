@@ -120,6 +120,38 @@ class AutoTrackControllerTest {
     val d = c.onWindow(WindowInput(SleepBandTestEpoch.at(20, 59), true, false))
     assertEquals(Decision.EXIT_OBSERVER, d)
   }
+
+  // ---- Task 5: 起床検知 OR 合成 ----
+  @Test fun `高活動率がしきい値超で自動停止判定`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    stillWindows(15).forEach { c.onWindow(it) }
+    c.notifyAutoStarted(t0 + 900_000L)
+    // 5分窓（30窓）の高活動率を閾値超にする: 28/30=93%（NONE以外のDecisionを保持・STOP発火後の窓で上書きされないように）
+    var d = Decision.NONE
+    (0 until 30).map { i ->
+      WindowInput(t0 + 900_000L + i * 10_000L, isStill = i >= 28, screenOn = false)
+    }.forEach { w -> val r = c.onWindow(w); if (r != Decision.NONE) d = r }
+    assertEquals(Decision.STOP, d)
+  }
+
+  @Test fun `画面ON継続8分で自動停止判定`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    stillWindows(15).forEach { c.onWindow(it) }
+    c.notifyAutoStarted(t0 + 900_000L)
+    // 静止+画面ONで高活動経路を発火させず・画面ON継続単独でSTOPを検証
+    var d = Decision.NONE
+    (0 until 48).map { WindowInput(t0 + 900_000L + it * 10_000L, isStill = true, screenOn = true) }.forEach { w -> val r = c.onWindow(w); if (r != Decision.NONE) d = r }
+    assertEquals(Decision.STOP, d)
+  }
+
+  // ---- Task 5: データゼロ夜カウンタ（fail条件6の契約） ----
+  @Test fun `ゼロ夜カウンタが帯単位で動く`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    c.markBandEvaluated(c.bandKeyForTest(SleepBandTestEpoch.at(23, 0)), autoSessionSaved = false)
+    assertEquals(1, c.zeroNightStreak())
+    c.markBandEvaluated("k2", autoSessionSaved = true)
+    assertEquals(0, c.zeroNightStreak())
+  }
 }
 
 /** テスト用のエポック生成（SleepBandTest と同じ構成・重複を避けるため別オブジェクトに） */
