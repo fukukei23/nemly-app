@@ -52,10 +52,12 @@ class AutoTrackController(
 
   fun setManualRecording(v: Boolean) { manualRecording = v }
 
-  /** Service が自動開始した直後に呼ぶ（破棄タイマの起点） */
+  /** Service が自動開始した直後に呼ぶ（破棄タイマの起点・起床検知カウンタもリセット） */
   fun notifyAutoStarted(startMs: Long) {
     autoStartMs = startMs
     autoStillCount = 0
+    highActCount = 0
+    screenOnStreak = 0
     cyclesInBand++
     lastBandKey = bandKeyOf(startMs)
   }
@@ -147,6 +149,7 @@ class AutoTrackController(
           reviveStillCount = 0
           observerMode = false // 復活=通常判定へ戻る（1回限り）
           coolDown = false
+          cyclesInBand = 0 // MLR r2指摘: リセットしないと復活直後の破棄1回で即静観再入=復活が実質無意味化
           return Decision.REVIVE
         }
       } else reviveStillCount = 0

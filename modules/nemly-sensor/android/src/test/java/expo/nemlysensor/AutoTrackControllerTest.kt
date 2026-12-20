@@ -210,6 +210,40 @@ class AutoTrackControllerTest {
       .forEach { w -> val r = c.onWindow(w); if (r != Decision.NONE) d = r }
     assertEquals(Decision.NONE, d)
   }
+
+  // ---- MLR r2統合修正のテスト ----
+  @Test fun `自動開始時に前セッションの起床検知カウンタを引き継がない`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    stillWindows(15).forEach { c.onWindow(it) }
+    c.notifyAutoStarted(t0 + 900_000L)
+    // セッション1: 画面ON継続30窓（screenOnStreak=30・STOP未発火）
+    (0 until 30).map { WindowInput(t0 + 900_000L + it * 10_000L, isStill = true, screenOn = true) }
+      .forEach { c.onWindow(it) }
+    // 新セッション開始（notifyAutoStarted再呼び・r2修正前はscreenOnStreak=30が残存）
+    c.notifyAutoStarted(t0 + 1_500_000L)
+    // 47窓の静止+画面ONではSTOPしない（48窓で発火する契約・残存があれば30+47で早発）
+    var d = Decision.NONE
+    (0 until 47).map { WindowInput(t0 + 1_500_000L + it * 10_000L, isStill = true, screenOn = true) }
+      .forEach { w -> val r = c.onWindow(w); if (r != Decision.NONE) d = r }
+    assertEquals(Decision.NONE, d)
+  }
+
+  @Test fun `REVIVE後はサイクルカウンタがリセットされ破棄1回で静観再入しない`() {
+    val c = AutoTrackController(params(), nowMs = { t0 })
+    repeat(5) { i ->
+      val base = t0 + i * 4_000_000L
+      stillWindows(15).map { it.copy(tsMs = base + (it.tsMs - t0)) }.forEach { c.onWindow(it) }
+      c.notifyAutoStarted(base + 900_000L)
+      (0 until 120).map { WindowInput(base + 900_000L + it * 10_000L, true, false) }.forEach { c.onWindow(it) }
+    }
+    // 静観中45分静止でREVIVE（cyclesInBand=0へリセットされる・r2修正前は5のまま）
+    (0 until 270).map { WindowInput(t0 + 25_000_000L + it * 10_000L, true, false) }.forEach { c.onWindow(it) }
+    // 復活後の新セッション: 破棄1回では静観再入せずDISCARD
+    c.notifyAutoStarted(t0 + 28_000_000L)
+    var last = Decision.NONE
+    (0 until 120).map { WindowInput(t0 + 28_000_000L + it * 10_000L, true, false) }.forEach { last = c.onWindow(it) }
+    assertEquals(Decision.DISCARD, last)
+  }
 }
 
 /** テスト用のエポック生成（SleepBandTest と同じ構成・重複を避けるため別オブジェクトに） */

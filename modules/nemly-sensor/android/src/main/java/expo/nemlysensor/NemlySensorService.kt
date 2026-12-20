@@ -244,24 +244,22 @@ class NemlySensorService : Service(), SensorEventListener {
     }
   }
 
-  /** 自動停止（起床検知）・origin=auto のまま DB へコミット */
+  /** 自動停止（起床検知）・origin=auto のまま DB へコミット（notifyAutoStoppedByWake は onWindow 内 STOP 経路で呼ばれるためここでは呼ばない・MLR r2 GLM指摘の二重通知解消） */
   private fun stopAutoSession(reason: String) {
     commitSession("auto_$reason")
     mode = Mode.MONITOR
     persistMode()
-    controller.notifyAutoStoppedByWake(System.currentTimeMillis())
     controller.setManualRecording(false)
     startForegroundCompat(notifyText("Nemly 自動記録待機中"))
     lastStatus = "finished:$sessionId"
   }
 
-  /** 自動記録の破棄（spec §5・samples+native_sessions を削除・テレメトリのみ残す） */
+  /** 自動記録の破棄（spec §5・samples+native_sessions を削除・テレメトリのみ残す・notifyAutoEnded は onWindow 内 DISCARD 経路で呼ばれるためここでは呼ばない・MLR r2 GLM指摘の二重通知解消） */
   private fun discardAutoSession() {
     SensorDbHelper.get(this).discardSession(sessionId)
     telemetry.logDiscard(sessionStartMs, listOf(), listOf())
     mode = Mode.MONITOR
     persistMode()
-    controller.notifyAutoEnded(System.currentTimeMillis())
     startForegroundCompat(notifyText("Nemly 自動記録待機中"))
     lastStatus = "discarded:$sessionId"
     Log.i(TAG, "auto session discarded: $sessionId")
