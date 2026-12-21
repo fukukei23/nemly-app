@@ -27,4 +27,10 @@ class AutoTrackParamsTest {
     assertEquals(10, p.preStillMinutes)
     assertEquals(20, p.discardMinutes) // 未設定キーはデフォルト維持
   }
+
+  @Test fun `high_activity_threshold_pct の上書き経路も正しく復元される`() {
+    // r3修正（100分率Int保存）の上書き経路契約・Phase 2校正がこのキー経由で行われる
+    val p = AutoTrackParams.load(FakeStore(mapOf("high_activity_threshold_pct" to 80)))
+    assertEquals(0.8, p.highActivityRateThreshold, 1e-9)
+  }
 }
