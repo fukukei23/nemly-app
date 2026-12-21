@@ -247,6 +247,9 @@ class NemlySensorService : Service(), SensorEventListener {
   /** 自動停止（起床検知）・origin=auto のまま DB へコミット（notifyAutoStoppedByWake は onWindow 内 STOP 経路で呼ばれるためここでは呼ばない・MLR r2 GLM指摘の二重通知解消） */
   private fun stopAutoSession(reason: String) {
     commitSession("auto_$reason")
+    // MLR r3 GLM指摘: r1修正（stopRecording）と同型の適用漏れ・
+    // isRunning 残存で onStartCommand の `if (isRunning) return START_STICKY` が次の開始要求を握り潰す
+    isRunning = false
     mode = Mode.MONITOR
     persistMode()
     controller.setManualRecording(false)
@@ -258,6 +261,8 @@ class NemlySensorService : Service(), SensorEventListener {
   private fun discardAutoSession() {
     SensorDbHelper.get(this).discardSession(sessionId)
     telemetry.logDiscard(sessionStartMs, listOf(), listOf())
+    // MLR r3 GLM指摘: r1修正と同型の適用漏れ（isRunning 残存で開始要求が握り潰される）
+    isRunning = false
     mode = Mode.MONITOR
     persistMode()
     startForegroundCompat(notifyText("Nemly 自動記録待機中"))

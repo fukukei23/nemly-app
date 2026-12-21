@@ -30,7 +30,12 @@ data class AutoTrackParams(
       cooldownMinutes = store.getInt("cooldown_minutes", 30),
       cycleLimit = store.getInt("cycle_limit", 5),
       reviveStillMinutes = store.getInt("revive_still_minutes", 45),
-      highActivityRateThreshold = Double.fromBits(store.getInt("high_activity_threshold_bits", HIGH_ACTIVITY_RATE_THRESHOLD_DEFAULT.toRawBits().toInt()).toLong()),
+      // MLR r3 GLM指摘修正: bitsのIntラウンドトリップは上位32bitが失われNaN化するため・
+      // 100分率Int（90=0.9）で保存する（校正は SharedPreferences high_activity_threshold_pct 経由）
+      highActivityRateThreshold = store.getInt(
+        "high_activity_threshold_pct",
+        (HIGH_ACTIVITY_RATE_THRESHOLD_DEFAULT * 100).toInt()
+      ) / 100.0,
       screenOnWakeMinutes = store.getInt("screen_on_wake_minutes", SCREEN_ON_WAKE_MINUTES_DEFAULT),
     )
   }

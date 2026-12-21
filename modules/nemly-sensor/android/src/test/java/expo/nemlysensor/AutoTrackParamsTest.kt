@@ -17,6 +17,8 @@ class AutoTrackParamsTest {
     assertEquals(30, p.cooldownMinutes)
     assertEquals(5, p.cycleLimit)
     assertEquals(45, p.reviveStillMinutes)
+    // MLR r3 GLM指摘: bitsのIntラウンドトリップによるNaN化を検知する契約テスト
+    assertEquals(0.9, p.highActivityRateThreshold, 1e-9)
   }
 
   @Test fun `SharedPreferences由来の値で上書きされる`() {
