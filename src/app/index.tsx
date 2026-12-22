@@ -5,7 +5,8 @@ import { router, useFocusEffect } from 'expo-router';
 
 import { listSessions, type SessionRecord } from '@/lib/repository';
 import { initializeSqliteRepositoryAsync } from '@/lib/sqliteRepository';
-import { importSensorSession } from '@/lib/sensor/sensorImport';
+import { importAllPendingSessions } from '@/lib/sensor/importAllPending';
+import { type SensorImportResult } from '@/lib/sensor/sensorImport';
 import { isFinishedStatus, parseNativeStatus } from '@/lib/sensor/autoImport';
 import {
   createNativeSensorSource,
@@ -28,6 +29,40 @@ import {
 import { SessionCard } from '@/components/ui/SessionCard';
 import { ResultDialog, type ResultTone } from '@/components/ui/ResultDialog';
 import { confirmSwitchToManual } from '@/components/AutoTrackDialog';
+
+/** 複数セッションの取り込み結果を 1 つのダイアログへ統合表示する（fail 最優先・imported 0 件は無表示） */
+function announceImportResults(
+  results: SensorImportResult[],
+  safeSetDialog: (d: { title: string; message: string; tone: ResultTone }) => void,
+  noun: '昼寝' | '計測',
+): void {
+  const fails = results.filter((r) => r.verdict === 'fail');
+  if (fails.length > 0) {
+    safeSetDialog({
+      title: '計測の判定: fail',
+      message: fails.flatMap((r) => r.reasons).join('\n'),
+      tone: 'fail',
+    });
+    return;
+  }
+  const imported = results.filter((r) => r.sessionId !== null);
+  if (imported.length === 0) return;
+  const degraded = imported.filter((r) => r.verdict === 'degraded_pass');
+  if (degraded.length > 0) {
+    const reasons = degraded.flatMap((r) => r.reasons).join('\n');
+    safeSetDialog({
+      title: `${noun}を取り込みました（条件付き許容）`,
+      message: `${imported.length}件を取り込みました（うち${degraded.length}件は条件付き許容）${reasons ? `\n${reasons}` : ''}`,
+      tone: 'warn',
+    });
+  } else {
+    safeSetDialog({
+      title: `${noun}を取り込みました`,
+      message: `${imported.length}件を一覧に表示しました`,
+      tone: 'ok',
+    });
+  }
+}
 import { theme } from '@/constants/theme';
 
 /** 昼寝ショートカットのタイマー（分・機能C） */
@@ -128,21 +163,12 @@ export default function SessionListScreen() {
     const leaseToken = nativeAcquireLease();
     let timedOut = false;
     try {
-      const res = await withTimeout(importSensorSession(createNativeSensorSource()), 10_000);
+      // pending が尽きるまで全量回収（12-22 Flip7 実測: 1回1本では複数 finished 残留時に取り残れが起きる）
+      const results = await withTimeout(importAllPendingSessions(createNativeSensorSource()), 30_000);
       await refreshSessions();
       // MLR 2026-11-03 GLM#2: 取り込み成功後のみガード設定（例外時の再試行永久ブロック防止）
       lastImportedRef.current = sid;
-      if (res.sessionId === null && res.verdict === 'pass') {
-        // 空系列（既に取り込み済みの pending 掃除）はダイアログを出さない
-        return;
-      }
-      if (res.verdict === 'fail') {
-        safeSetDialog({ title: '計測の判定: fail', message: res.reasons.join('\n'), tone: 'fail' });
-      } else if (res.verdict === 'degraded_pass') {
-        safeSetDialog({ title: '昼寝を取り込みました（条件付き許容）', message: res.reasons.join('\n'), tone: 'warn' });
-      } else {
-        safeSetDialog({ title: '昼寝を取り込みました', message: '一覧に表示されています', tone: 'ok' });
-      }
+      announceImportResults(results, safeSetDialog, '昼寝');
     } catch (e) {
       // MLR指摘（GLM#3・MiniMax#7）: withTimeout は裏の import を止められないため、
       // タイムアウト時は lease を解放せず30秒自然期限に委ねる（解放すると裏の import が裸になる）
@@ -285,16 +311,10 @@ export default function SessionListScreen() {
         return;
       }
       try {
-        const res = await importSensorSession(createNativeSensorSource());
+        const results = await importAllPendingSessions(createNativeSensorSource());
         await refreshSessions();
         lastImportedRef.current = sid;
-        if (res.verdict === 'fail') {
-          safeSetDialog({ title: '計測の判定: fail', message: res.reasons.join('\n'), tone: 'fail' });
-        } else if (res.verdict === 'degraded_pass') {
-          safeSetDialog({ title: '計測を取り込みました（条件付き許容）', message: res.reasons.join('\n'), tone: 'warn' });
-        } else {
-          safeSetDialog({ title: '計測を取り込みました', message: '一覧に表示されています', tone: 'ok' });
-        }
+        announceImportResults(results, safeSetDialog, '計測');
       } catch (e) {
         // 設計書 §4: 失敗ダイアログは fail と区別して「次回起動時に自動回収」を案内する
         safeSetDialog({

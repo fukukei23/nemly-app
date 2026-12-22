@@ -31,8 +31,11 @@ function loadNative(): NativeModule {
 
 export function createNativeSensorSource(
   native: NativeModule = loadNative(),
-): SensorSeriesSource {
+): SensorSeriesSource & { hasPending(): Promise<boolean> } {
   return {
+    async hasPending() {
+      return native.getPendingSessionId() !== '';
+    },
     async pullSeries() {
       // 未取り込み（finished）セッションを優先（起動時取り込み・2026-11-03）・なければ直近セッション
       const sessionId = native.getPendingSessionId() || native.getLastSessionId();
