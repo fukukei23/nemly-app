@@ -43,3 +43,9 @@ nemly夜間消費[%/h] = Discharge[mAh] / 5120mAh（9a実測容量・端末ご�
 - 9aの電池容量実測: `Estimated battery capacity: 5120 mAh`（learned 5112 mAh）
 - 9aは電池最適化除外 **適用済み**（`user,com.anonymous.nemlyapp,10660`）・POST_NOTIFICATIONS granted
 - 分解能の要検証点（1夜後に確認）: nemly uidセクションに `Discharge`・`Sensor use`・`Wake lock` が出るか（出なければfail条件3は測定方式の再設計=Phase 0⑤のNG分岐）
+
+## 追記（2026-12-22・1夜計測の実測教訓）
+
+- **朝の回収は充電前に**: Flip7の1夜計測で朝07:32の充電接続により夜間窓が消失（`Start clock time`が充電起点に更新）。「最終充電からの統計」であるため・起床後すぐに `dumpsys batterystats --charged <pkg>` を保存してから充電する手順を朝判定の第一步とする。
+- **分解能の合格実測（9a）**: `UID u0a660: 169`（mAh帰属）・`Wake lock nemly:sensorRecording`・`Sensor`・`Foreground services` の全セクションが出る（13.6h計・nemly 8h46m継続で検証）。
+- **AccuBatteryは代替源にならない**: FGS背景アプリの帰属が不可（前景一覧のみ）。nemly消費の機械源はbatterystatsのUID節のみ。
