@@ -21,6 +21,7 @@ import {
 } from '@/lib/sensor/nativeSource';
 import { waitForServiceStop } from '@/lib/sensor/waitForStop';
 import {
+  decidePendingImport,
   decideStart,
   decideStop,
   decideStopOutcome,
@@ -142,7 +143,9 @@ export default function SessionListScreen() {
    * 機能C: ネイティブに未取り込みの finished セッションがあれば取り込む。
    * 起動時（force-stop/クラッシュ後の漏れ防止）と AppState 復帰時（タイマー自動停止後）の
    * 両方から呼ぶ（11-03 実機観察: アプリ起動時は change イベントが来ず取り込み漏れになる実測）。
-   * finished 検知時は recording 表示も解除する（ネイティブは停止済みのため）。
+   * D1 修正（2026-12-23 点検）: 旧実装は recording 中に早期 return して pending を見なかった
+   * （9a 実測: 32時間 pending 残留）。recording 表示判定と pending 回収を分離し・
+   * pending はステータス非依存で DB 直確認する（recording中の回収は 12-23 朝の実機実績あり）。
    */
   const syncFromNativeStatus = async (rawStatus: string) => {
     // MLR r2 MiniMax#6: 同時 callback で取り込みが並走するのを防ぐ（busy 中の復帰イベントはスキップ・
@@ -153,12 +156,24 @@ export default function SessionListScreen() {
     const status = parseNativeStatus(rawStatus);
     if (status.startsWith('recording:')) {
       setRecording(true);
+    } else if (isFinishedStatus(status)) {
+      setRecording(false);
+    }
+    // pending は status に依存させず DB 直確認（getStatus はインメモリ静的値のため
+    // プロセス再起動後の idle 戻りでは finished 残留を反映しない）
+    let pending = '';
+    try {
+      pending = nativeGetPendingSessionId();
+    } catch (e) {
+      safeSetDialog({
+        title: '取り込みに失敗しました',
+        message: `${e instanceof Error ? e.message : String(e)}\n次回アプリ起動時に自動回収します。`,
+        tone: 'fail',
+      });
       return;
     }
-    if (isFinishedStatus(status)) setRecording(false);
-    if (!isFinishedStatus(status)) return;
-    const sid = status.replace('finished:', '');
-    if (sid === lastImportedRef.current) return;
+    const decision = decidePendingImport(pending, lastImportedRef.current);
+    if (decision.kind !== 'import') return;
     setPhase('recovering');
     const leaseToken = nativeAcquireLease();
     let timedOut = false;
@@ -167,7 +182,7 @@ export default function SessionListScreen() {
       const results = await withTimeout(importAllPendingSessions(createNativeSensorSource()), 30_000);
       await refreshSessions();
       // MLR 2026-11-03 GLM#2: 取り込み成功後のみガード設定（例外時の再試行永久ブロック防止）
-      lastImportedRef.current = sid;
+      lastImportedRef.current = decision.sid;
       announceImportResults(results, safeSetDialog, '昼寝');
     } catch (e) {
       // MLR指摘（GLM#3・MiniMax#7）: withTimeout は裏の import を止められないため、
@@ -191,12 +206,16 @@ export default function SessionListScreen() {
       await refreshSessions();
       setAutoUi(readAutoUiState());
       try {
-        // 起動時取り込み: 未取り込み（finished）セッションはネイティブDBを直接見る
-        //（force-stop後は静的ステータスがidleに戻るためgetStatusでは検知できない・2026-11-03実測）
-        const pending = nativeGetPendingSessionId();
-        await syncFromNativeStatus(pending ? `finished:${pending}` : nativeGetStatus());
-      } catch {
-        // 起動時取り込みはダイアログ内で例外を表示する・ここでは握らないため再throwしない（sync内で処理済み）
+        // 起動時取り込み: pending は syncFromNativeStatus 内で DB 直確認する
+        //（getStatus はインメモリ静的値のため force-stop/クラッシュ後は idle に戻り検知できない・2026-11-03実測）
+        await syncFromNativeStatus(nativeGetStatus());
+      } catch (e) {
+        // D3 修正（2026-12-23 点検）: 旧実装は例外を握り潰して観測手段がゼロだったため表示する
+        safeSetDialog({
+          title: '起動時の取り込みに失敗しました',
+          message: `${e instanceof Error ? e.message : String(e)}\n次回アプリ起動時に自動回収します。`,
+          tone: 'fail',
+        });
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,4 +1,5 @@
 import {
+  decidePendingImport,
   decideStart,
   decideStop,
   decideStopOutcome,
@@ -93,5 +94,24 @@ describe("decideStopOutcome", () => {
 
   test("上限到達も failed もなければ timeout", () => {
     expect(decideStopOutcome(false, "recording:s-1", "s-1")).toEqual({ kind: "timeout" });
+  });
+});
+
+describe("decidePendingImport", () => {
+  test("pending があればネイティブ status に依存せず回収する（D1: recording中でも回収）", () => {
+    // 12-23 9a実測: recording中のアプリ起動で finished が 32時間 pending 残留した欠陥の回帰契約
+    expect(decidePendingImport("s-old", "")).toEqual({ kind: "import", sid: "s-old" });
+  });
+
+  test("pending が空なら回収しない", () => {
+    expect(decidePendingImport("", "")).toEqual({ kind: "skip" });
+  });
+
+  test("pending が直近取り込み済み sid と同一なら二重取り込みしない", () => {
+    expect(decidePendingImport("s-1", "s-1")).toEqual({ kind: "skip" });
+  });
+
+  test("pending と lastImported が異なれば回収する（別セッション残留）", () => {
+    expect(decidePendingImport("s-new", "s-old")).toEqual({ kind: "import", sid: "s-new" });
   });
 });

@@ -88,3 +88,22 @@ export function decideStopOutcome(
   if (normalized === `failed:${sessionId}`) return { kind: 'failed' };
   return { kind: 'timeout' };
 }
+
+/**
+ * 起動時/復帰時の pending 回収判定（D1 修正・2026-12-23 点検）。
+ * ネイティブ status（recording/finished/idle）に依存せず、DB 直確認の pending sid を
+ * 正とする。旧実装は recording 中に早期 return して finished 残留を永久に見なかった
+ * （9a 実測: 32時間 pending 残留）。
+ */
+export type PendingImportDecision =
+  | { kind: 'import'; sid: string }
+  | { kind: 'skip' };
+
+export function decidePendingImport(
+  pendingSid: string,
+  lastImportedSid: string,
+): PendingImportDecision {
+  if (!pendingSid) return { kind: 'skip' };
+  if (pendingSid === lastImportedSid) return { kind: 'skip' };
+  return { kind: 'import', sid: pendingSid };
+}
