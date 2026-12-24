@@ -13,10 +13,7 @@ class AutoTrackParamsTest {
     assertEquals(22, p.bandStartHour)
     assertEquals(8, p.bandEndHour)
     assertEquals(15, p.preStillMinutes)
-    assertEquals(20, p.discardMinutes)
-    assertEquals(30, p.cooldownMinutes)
-    assertEquals(5, p.cycleLimit)
-    assertEquals(45, p.reviveStillMinutes)
+    // r5: 破棄判定/クールダウン/サイクル上限/復活静止は廃止（パラメータ行削除）
     // MLR r3 GLM指摘: bitsのIntラウンドトリップによるNaN化を検知する契約テスト
     assertEquals(0.9, p.highActivityRateThreshold, 1e-9)
   }
@@ -25,7 +22,7 @@ class AutoTrackParamsTest {
     val p = AutoTrackParams.load(FakeStore(mapOf("sleep_band_start" to 23, "pre_still_minutes" to 10)))
     assertEquals(23, p.bandStartHour)
     assertEquals(10, p.preStillMinutes)
-    assertEquals(20, p.discardMinutes) // 未設定キーはデフォルト維持
+    assertEquals(8, p.bandEndHour) // 未設定キーはデフォルト維持
   }
 
   @Test fun `high_activity_threshold_pct の上書き経路も正しく復元される`() {

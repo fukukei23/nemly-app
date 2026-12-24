@@ -205,7 +205,7 @@ function makeFakeDb(userVersion = 0): any {
           ) ?? null
         );
       }
-      if (sql.includes("SELECT native_session_id FROM sleep_sessions")) {
+      if (sql.includes("SELECT native_session_id, origin FROM sleep_sessions")) {
         const sessionId = params[0];
         return (
           (tables["sleep_sessions"] ?? []).find((r: any) => r.id === sessionId) ?? null

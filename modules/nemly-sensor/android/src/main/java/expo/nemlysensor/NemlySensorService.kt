@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * 契約:
  * - RECORDING 中は 10秒窓の振幅をネイティブ専用DBへ逐次書込（JS は計測中に触らない）
- * - 破棄（Decision.DISCARD）時は samples+native_sessions を削除・テレメトリのみ残す
+ * - r5: 自動破棄は廃止（帯内の静止継続は「まだ眠っている」正常状態）・終了は起床検知・手動切替・12時間上限の3経路
  * - START_STICKY + retry 上限（3回超過で failed・immutable・自動再試行なし）
  * - センサー無し・startForeground 失敗は非サポート状態として明示（握り潰さない）
  */
@@ -85,13 +85,10 @@ class NemlySensorService : Service(), SensorEventListener {
     var currentMode = Mode.MANUAL_OFF.name
       private set
 
-    /** 静観モード中か（UIの「一時抑制中」バッジ・getStatus から読む） */
+    /** 静観モードはr5で廃止（getStatus契約の互換のため常にfalse） */
     @Volatile
     var isObserverMode = false
       private set
-
-    /** 静観フラグの静的反映（handleDecision の ENTER/EXIT/REVIVE から呼ぶ） */
-    fun publishObserver(v: Boolean) { isObserverMode = v }
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -244,9 +241,10 @@ class NemlySensorService : Service(), SensorEventListener {
     }
   }
 
-  /** 自動停止（起床検知）・origin=auto のまま DB へコミット（notifyAutoStoppedByWake は onWindow 内 STOP 経路で呼ばれるためここでは呼ばない・MLR r2 GLM指摘の二重通知解消） */
+  /** 自動終了（起床検知・12時間上限）・origin=auto のまま DB へコミット+auto_end telemetry（notifyAutoStoppedByWake は onWindow 内 STOP 経路で呼ばれるためここでは呼ばない・MLR r2 GLM指摘の二重通知解消） */
   private fun stopAutoSession(reason: String) {
     commitSession("auto_$reason")
+    telemetry.logAutoEnd(sessionId, reason)
     // MLR r3 GLM指摘: r1修正（stopRecording）と同型の適用漏れ・
     // isRunning 残存で onStartCommand の `if (isRunning) return START_STICKY` が次の開始要求を握り潰す
     isRunning = false
@@ -257,39 +255,17 @@ class NemlySensorService : Service(), SensorEventListener {
     lastStatus = "finished:$sessionId"
   }
 
-  /** 自動記録の破棄（spec §5・samples+native_sessions を削除・テレメトリのみ残す・notifyAutoEnded は onWindow 内 DISCARD 経路で呼ばれるためここでは呼ばない・MLR r2 GLM指摘の二重通知解消） */
-  private fun discardAutoSession() {
-    SensorDbHelper.get(this).discardSession(sessionId)
-    telemetry.logDiscard(sessionStartMs, listOf(), listOf())
-    // MLR r3 GLM指摘: r1修正と同型の適用漏れ（isRunning 残存で開始要求が握り潰される）
-    isRunning = false
-    mode = Mode.MONITOR
-    persistMode()
-    startForegroundCompat(notifyText("Nemly 自動記録待機中"))
-    lastStatus = "discarded:$sessionId"
-    Log.i(TAG, "auto session discarded: $sessionId")
-  }
-
   private fun handleDecision(d: Decision) {
     when (d) {
       Decision.START -> {
+        // r5: auto_start telemetry（前置静止の静止系列を消費・notifyAutoStarted前の契約）
+        val preStillSeries = controller.consumePreStillSeries()
         startRecordingInternal("auto")
         controller.notifyAutoStarted(System.currentTimeMillis())
+        telemetry.logAutoStart(sessionId, preStillSeries)
       }
-      Decision.DISCARD -> discardAutoSession()
       Decision.STOP -> stopAutoSession("wake")
-      Decision.ENTER_OBSERVER -> {
-        publishObserver(true)
-        startForegroundCompat(notifyText("Nemly 自動検知 一時抑制中"))
-      }
-      Decision.EXIT_OBSERVER -> {
-        publishObserver(false)
-        startForegroundCompat(notifyText("Nemly 自動記録待機中"))
-      }
-      Decision.REVIVE -> {
-        publishObserver(false)
-        startForegroundCompat(notifyText("Nemly 自動記録待機中"))
-      }
+      Decision.END_MAX_DURATION -> stopAutoSession("max_duration")
       Decision.NONE -> {}
     }
   }

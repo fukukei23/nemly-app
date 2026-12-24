@@ -35,6 +35,7 @@ function fakeNative(overrides: Partial<NativeModule> = {}): NativeModule {
     acquireLease: () => 1,
     releaseLease: () => true,
     isImporting: () => false,
+    logTelemetryDelete: () => true,
     ...overrides,
   };
 }

@@ -18,6 +18,8 @@ export interface NemlySensorModuleType {
   acquireLease(): number;
   releaseLease(token: number): boolean;
   isImporting(): boolean;
+  /** r5: 手動削除の監査イベント（spec §8 delete型・監査はbest-effort） */
+  logTelemetryDelete(sessionId: string, origin: string): boolean;
 }
 
 export default requireNativeModule('NemlySensor') as NemlySensorModuleType;

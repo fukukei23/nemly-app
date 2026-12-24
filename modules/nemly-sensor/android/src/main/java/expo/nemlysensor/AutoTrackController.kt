@@ -3,11 +3,14 @@ package expo.nemlysensor
 /** 10秒窓1個分の入力（Service の WindowAggregator 結果から組み立てる） */
 data class WindowInput(val tsMs: Long, val isStill: Boolean, val screenOn: Boolean)
 
-enum class Decision { NONE, START, DISCARD, STOP, ENTER_OBSERVER, EXIT_OBSERVER, REVIVE }
+enum class Decision { NONE, START, STOP, END_MAX_DURATION }
 
 /**
- * 自動記録判定の純粋状態機械（spec §2/§4/§5・Android非依存）
+ * 自動記録判定の純粋状態機械（spec §2/§4/§5・Android非依存・r5）
  * Service が onWindow() に 10秒窓を流し・返る Decision で ForegroundService を操作する
+ * r5: 自動破棄・クールダウン・サイクル上限/静観モードは廃止（帯内の静止継続は「まだ眠っている」正常状態・
+ * 12-23夜に20分破棄が実睡眠を誤殺した構造欠陥の除去）。終了は起床検知(STOP)・12時間上限
+ * (END_MAX_DURATION・samples保持)・手動切替（Service経由）の3経路のみ
  */
 class AutoTrackController(
   private val params: AutoTrackParams,
@@ -16,33 +19,22 @@ class AutoTrackController(
   // 就寝検知（前置静止）
   private var preStillCount = 0
   private val preStillNeed = params.preStillMinutes * 6 // 10秒窓換算
+  /** 前置静止期間の静止系列（auto_start telemetry の preStationarySeries・最大 preStillNeed 値） */
+  private val preStillSeries = mutableListOf<Boolean>()
 
-  // RECORDING(auto) 中の破棄判定
+  // RECORDING(auto) 中の起床検知・12時間上限
   private var autoStartMs = 0L
-  private var autoStillCount = 0
-  private val discardNeed = params.discardMinutes * 6
-
-  // クールダウン
-  private var discardAtMs = Long.MIN_VALUE
-  private var coolDown = false
-
-  // サイクル上限・静観
-  private var cyclesInBand = 0
-  private var observerMode = false
-  private var reviveUsed = false
-  private var reviveStillCount = 0
-  private val reviveNeed = params.reviveStillMinutes * 6
-
-  private var lastBandKey = ""
-
-  // ゼロ夜評価（fail条件6・MLR r1 or指摘のService接続漏れ対策）: 帯切替時に自動評価する
-  private var autoSavedInBand = false
 
   // 起床検知（OR合成）
   private var highActCount = 0          // 5分窓=30窓の高活動フラグ数
   private val highActNeed = Math.ceil(30 * params.highActivityRateThreshold).toInt() // しきい値0.9なら27/30
   private var screenOnStreak = 0        // 画面ON継続窓数
   private val screenOnNeed = params.screenOnWakeMinutes * 6
+
+  private var lastBandKey = ""
+
+  // ゼロ夜評価（fail条件6）: 帯切替時に自動評価する
+  private var autoSavedInBand = false
 
   // データゼロ夜（fail条件6）
   private var zeroNightStreak = 0
@@ -52,24 +44,26 @@ class AutoTrackController(
 
   fun setManualRecording(v: Boolean) { manualRecording = v }
 
-  /** Service が自動開始した直後に呼ぶ（破棄タイマの起点・起床検知カウンタもリセット） */
+  /** Service が自動開始した直後に呼ぶ（12時間上限の起点・起床検知カウンタもリセット） */
   fun notifyAutoStarted(startMs: Long) {
     autoStartMs = startMs
-    autoStillCount = 0
     highActCount = 0
     screenOnStreak = 0
-    cyclesInBand++
     lastBandKey = bandKeyOf(startMs)
   }
 
-  /** Service がセッションを終えた（破棄/停止を反映）直後に呼ぶ */
-  fun notifyAutoEnded(endMs: Long) { discardAtMs = endMs; coolDown = true }
-
-  /** 自動停止（起床検知）ではクールダウンに入れない・ゼロ夜評価の材料として保存済みを記録 */
-  fun notifyAutoStoppedByWake(endMs: Long) { coolDown = false; autoSavedInBand = true }
+  /** 自動停止（起床検知・12時間上限）ではゼロ夜評価の材料として保存済みを記録 */
+  fun notifyAutoStoppedByWake(endMs: Long) { autoSavedInBand = true }
 
   /** 手動セッション保存時もゼロ夜評価の材料とする（fail条件6・保存が1件でもあればゼロ夜でない） */
   fun notifySessionSaved() { autoSavedInBand = true }
+
+  /** START 判定時に Service が telemetry へ書く前置静止静止系列を返してクリアする（二重計上防止） */
+  fun consumePreStillSeries(): List<Boolean> {
+    val series = preStillSeries.toList()
+    preStillSeries.clear()
+    return series
+  }
 
   private fun bandKeyOf(ms: Long): String {
     val c = java.util.Calendar.getInstance()
@@ -79,10 +73,6 @@ class AutoTrackController(
     if (c.get(java.util.Calendar.HOUR_OF_DAY) < params.bandStartHour) day -= 1
     return "${c.get(java.util.Calendar.YEAR)}-$day"
   }
-
-  fun isObserver(): Boolean = observerMode
-  fun cyclesInBand(): Int = cyclesInBand
-  fun discardCount(): Int = cyclesInBand
 
   fun bandKeyForTest(ms: Long): String = bandKeyOf(ms)
 
@@ -94,24 +84,24 @@ class AutoTrackController(
   fun zeroNightStreak(): Int = zeroNightStreak
 
   fun onWindow(w: WindowInput): Decision {
-    // 翌睡眠帯への切り替えで静観解除・カウンタリセット・ゼロ夜評価（fail条件6の契約源）
+    // 翌睡眠帯への切り替えでゼロ夜評価（fail条件6の契約源）
     val key = bandKeyOf(w.tsMs)
     if (lastBandKey.isNotEmpty() && key != lastBandKey) {
       zeroNightStreak = if (autoSavedInBand) 0 else zeroNightStreak + 1
       autoSavedInBand = false
       lastBandKey = key
-      cyclesInBand = 0
-      reviveUsed = false
-      if (observerMode) { observerMode = false; return Decision.EXIT_OBSERVER }
     }
     if (manualRecording) return Decision.NONE
-    if (!SleepBand.isInSleepWindow(w.tsMs, params.bandStartHour, params.bandEndHour)) {
-      preStillCount = 0
-      return Decision.NONE
-    }
 
-    // RECORDING(auto) 中: 起床検知（OR合成）→ 20分完全静止→破棄
+    // RECORDING(auto) 中: 12時間上限 → 起床検知（OR合成）— 両方とも帯非依存
+    //（r4までの帯外チェックは「帯明け後のセッションが起床検知でも終了しない」潜在欠陥だった・r5で修正）
     if (autoStartMs != 0L) {
+      // 12時間上限（r5新設・病理ケースの安全弁・samples保持でデータ破棄なし）
+      if (w.tsMs - autoStartMs >= MAX_DURATION_MS) {
+        autoStartMs = 0L
+        autoSavedInBand = true
+        return Decision.END_MAX_DURATION
+      }
       // 起床検知（OR合成）: 高活動率 or 画面ON継続
       if (w.isStill) highActCount = 0 else highActCount++
       if (highActCount >= highActNeed) { // 5分窓で高活動率>=しきい値（0.9なら27/30・Phase 2校正対象）
@@ -127,49 +117,30 @@ class AutoTrackController(
         notifyAutoStoppedByWake(w.tsMs)
         return Decision.STOP
       }
-      if (w.isStill && !w.screenOn) autoStillCount++ else autoStillCount = 0
-      if (autoStillCount >= discardNeed) {
-        autoStartMs = 0L
-        notifyAutoEnded(w.tsMs)
-        if (cyclesInBand >= params.cycleLimit && !observerMode) {
-          observerMode = true
-          return Decision.ENTER_OBSERVER
-        }
-        return Decision.DISCARD
-      }
+      // r5: 帯内の静止継続は「まだ眠っている」の正常状態（旧20分破棄は廃止）
       return Decision.NONE
     }
 
-    // 静観モード: 45分完全静止で1回限り復活（クールダウンより先に判定・破棄時のcoolDown=trueが復活を阻害しないように）
-    if (observerMode) {
-      if (w.isStill && !w.screenOn) {
-        reviveStillCount++
-        if (!reviveUsed && reviveStillCount >= reviveNeed) {
-          reviveUsed = true
-          reviveStillCount = 0
-          observerMode = false // 復活=通常判定へ戻る（1回限り）
-          coolDown = false
-          cyclesInBand = 0 // MLR r2指摘: リセットしないと復活直後の破棄1回で即静観再入=復活が実質無意味化
-          return Decision.REVIVE
-        }
-      } else reviveStillCount = 0
+    if (!SleepBand.isInSleepWindow(w.tsMs, params.bandStartHour, params.bandEndHour)) {
+      preStillCount = 0
+      preStillSeries.clear()
       return Decision.NONE
-    }
-
-    // クールダウン: 起床動作（活動+画面ON）で即解除・cooldownMinutes 経過でも時間解除
-    //（MLR r1 GLM指摘・破棄後に再び静止し続けると画面ONが発生せず永久滞留=データゼロ夜対策）
-    if (coolDown) {
-      if ((!w.isStill && w.screenOn) ||
-        w.tsMs - discardAtMs >= params.cooldownMinutes * 60_000L
-      ) { coolDown = false }
-      else return Decision.NONE
     }
 
     // 就寝検知（前置静止）
     if (w.isStill && !w.screenOn) {
       preStillCount++
+      if (preStillSeries.size < preStillNeed) preStillSeries.add(true)
       if (preStillCount >= preStillNeed) { preStillCount = 0; return Decision.START }
-    } else preStillCount = 0 // 完全静止のリセット規則（活動1回 or 画面ON）
+    } else {
+      preStillCount = 0 // 完全静止のリセット規則（活動1回 or 画面ON）
+      preStillSeries.clear()
+    }
     return Decision.NONE
+  }
+
+  companion object {
+    /** 12時間上限（r5新設・病理ケースの安全弁・samples保持でデータ破棄なし） */
+    const val MAX_DURATION_MS: Long = 12L * 60 * 60 * 1000
   }
 }

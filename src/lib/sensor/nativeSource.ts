@@ -17,6 +17,7 @@ type NativeModule = {
   acquireLease(): number;
   releaseLease(token: number): boolean;
   isImporting(): boolean;
+  logTelemetryDelete(sessionId: string, origin: string): boolean;
 };
 
 export type { NativeModule };
@@ -98,4 +99,13 @@ export function nativeReleaseLease(token: number, native: NativeModule = loadNat
 
 export function nativeIsImporting(native: NativeModule = loadNative()): boolean {
   return native.isImporting();
+}
+
+export function nativeLogTelemetryDelete(sessionId: string, origin: string): boolean {
+  // r5: 手動削除の監査イベント（spec §8 delete型・監査は計測本体に影響させない best-effort）
+  try {
+    return loadNative().logTelemetryDelete(sessionId, origin);
+  } catch {
+    return false;
+  }
 }

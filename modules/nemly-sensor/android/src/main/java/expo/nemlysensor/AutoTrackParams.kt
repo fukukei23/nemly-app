@@ -1,7 +1,8 @@
 package expo.nemlysensor
 
 /**
- * 自動記録パラメータ（spec §10・全て校正対象・SharedPreferences上書き可）
+ * 自動記録パラメータ（spec §10・全て校正対象・SharedPreferences上書き可・r5）
+ * r5: 破棄判定/クールダウン/サイクル上限/復活静止は廃止（機構削除に整合）
  * 高活動率しきい値は HIGH_ACTIVITY_RATE_THRESHOLD（本家§3準拠の暫定初期値）として固定・
  * Phase 2校正で SharedPreferences high_activity_threshold 経由で上書きする
  */
@@ -9,10 +10,6 @@ data class AutoTrackParams(
   val bandStartHour: Int,
   val bandEndHour: Int,
   val preStillMinutes: Int,
-  val discardMinutes: Int,
-  val cooldownMinutes: Int,
-  val cycleLimit: Int,
-  val reviveStillMinutes: Int,
   val highActivityRateThreshold: Double,
   val screenOnWakeMinutes: Int,
 ) {
@@ -26,10 +23,6 @@ data class AutoTrackParams(
       bandStartHour = store.getInt("sleep_band_start", 22),
       bandEndHour = store.getInt("sleep_band_end", 8),
       preStillMinutes = store.getInt("pre_still_minutes", 15),
-      discardMinutes = store.getInt("discard_minutes", 20),
-      cooldownMinutes = store.getInt("cooldown_minutes", 30),
-      cycleLimit = store.getInt("cycle_limit", 5),
-      reviveStillMinutes = store.getInt("revive_still_minutes", 45),
       // MLR r3 GLM指摘修正: bitsのIntラウンドトリップは上位32bitが失われNaN化するため・
       // 100分率Int（90=0.9）で保存する（校正は SharedPreferences high_activity_threshold_pct 経由）
       highActivityRateThreshold = store.getInt(

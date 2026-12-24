@@ -117,6 +117,19 @@ class NemlySensorModule : Module() {
     Function("acquireLease") { acquireLease() }
     Function("releaseLease") { token: Double -> releaseLease(token.toLong()) }
     Function("isImporting") { isImporting() }
+
+    // r5: 手動削除の監査イベント（spec §8 delete型・週次照合の分母・分子を機械計算可能にする）
+    Function("logTelemetryDelete") { sessionId: String, origin: String ->
+      val ctx = appContext.reactContext!!
+      val file = java.io.File(ctx.filesDir, "autoTrackTelemetry.jsonl")
+      if (file.length() > 5_000_000L) {
+        val rotated = java.io.File(ctx.filesDir, "autoTrackTelemetry.1.jsonl")
+        rotated.delete()
+        file.renameTo(rotated)
+      }
+      file.appendText("{\"ts\":${System.currentTimeMillis()},\"type\":\"delete\",\"sessionId\":\"$sessionId\",\"origin\":\"$origin\"}\n")
+      true
+    }
   }
 
   private fun parseEvents(json: String): List<RawEvent> {

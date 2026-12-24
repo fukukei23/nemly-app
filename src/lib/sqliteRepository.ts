@@ -28,6 +28,7 @@ import { DuplicateNativeSessionError, _setRepositoryForTest } from "./repository
 import { ALL_MIGRATIONS } from "./migration/migrations";
 import { migrationRunner } from "./migration/migrationRunner";
 import { createExpoSqliteAdapter, type SQLiteAdapter } from "./migration/sqliteAdapter";
+import { nativeLogTelemetryDelete } from "./sensor/nativeSource";
 
 const SESSION_COLS = "id, start_ms, end_ms, sample_count, deep_ratio, light_ratio, rem_ratio, awake_ratio, score, source, created_at, valid_ratio, gap_count, end_reason, native_session_id, origin";
 
@@ -140,13 +141,15 @@ export class SQLiteRepository implements Repository {
 
   async deleteSession(sessionId: number): Promise<void> {
     await this.ready;
-    // native_session_id を先に取得（verdicts/amplitudes の削除キー・tx 外取得）
+    // native_session_id/origin を先に取得（verdicts/amplitudes の削除キー+削除監査・tx 外取得）
     const row = await this.db.getFirstAsync(
-      "SELECT native_session_id FROM sleep_sessions WHERE id = ?",
+      "SELECT native_session_id, origin FROM sleep_sessions WHERE id = ?",
       [sessionId]
     );
     const nativeId =
-      (row as { native_session_id: string | null } | null)?.native_session_id ?? null;
+      (row as { native_session_id: string | null; origin?: string | null } | null)?.native_session_id ?? null;
+    const origin =
+      (row as { native_session_id: string | null; origin?: string | null } | null)?.origin ?? "manual";
     await this.db.withExclusiveTransactionAsync(async (tx: any) => {
       // 校正データも追従削除（SQLiteと等価契約・MLR r2 glm#3 承認事項B・(a)案）:
       // 削除された夜は校正対象から除外する（間違った記録の校正汚染を防ぐ・データ最小化）
@@ -157,6 +160,8 @@ export class SQLiteRepository implements Repository {
       await tx.runAsync("DELETE FROM sleep_stages WHERE session_id = ?", [sessionId]);
       await tx.runAsync("DELETE FROM sleep_sessions WHERE id = ?", [sessionId]);
     });
+    // r5: 削除監査イベント（spec §8 delete型・週次照合の機械化・best-effort）
+    nativeLogTelemetryDelete(String(sessionId), origin);
   }
 
   async countSessions(): Promise<number> {
