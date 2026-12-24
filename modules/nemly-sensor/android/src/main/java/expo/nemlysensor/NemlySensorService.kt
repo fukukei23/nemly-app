@@ -144,16 +144,21 @@ class NemlySensorService : Service(), SensorEventListener {
 
   private fun restoreMode() {
     val prefs = getSharedPreferences(PREF_AUTOTRACK_NAME, Context.MODE_PRIVATE)
-    if (!prefs.getBoolean("auto_track_enabled", true)) {
-      mode = Mode.MANUAL_OFF
-      persistMode()
-      return
+    val decision = RestoreCleanup.decide(
+      savedModeName = prefs.getString("mode", Mode.MANUAL_OFF.name),
+      autoTrackEnabled = prefs.getBoolean("auto_track_enabled", true),
+      serviceRunning = isRunning,
+    )
+    mode = decision.mode
+    persistMode()
+    if (decision.closeOrphanRecordings) {
+      // 12-24 L329修復: プロセス死亡で commitSession に届かなかった計測行を
+      // finished 化して import 回収パイプラインへ流す（削除しない=実データを保持）
+      val closed = SensorDbHelper.get(this).finishOrphanRecordings(
+        System.currentTimeMillis(), "restore_demote"
+      )
+      if (closed > 0) Log.i(TAG, "restore: closed $closed orphan recording session(s)")
     }
-    val saved = prefs.getString("mode", Mode.MANUAL_OFF.name) ?: Mode.MANUAL_OFF.name
-    mode = try { Mode.valueOf(saved) } catch (e: IllegalArgumentException) { Mode.MANUAL_OFF }
-    // RECORDING は sessionId がプロセス死亡で失われ再開不能 → MONITOR へ降格
-    //（データゼロ夜率KPI優先: 待機は維持する）
-    if (mode == Mode.RECORDING_AUTO || mode == Mode.RECORDING_MANUAL) mode = Mode.MONITOR
   }
 
   // ---- 監視・記録の開始/停止 ----

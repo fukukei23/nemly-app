@@ -126,6 +126,24 @@ class SensorDbHelper private constructor(context: Context, dbName: String = "amp
     writableDatabase.update("native_sessions", cv, "session_id = ?", arrayOf(sessionId))
   }
 
+  /**
+   * status=recording の全行を finished 化（12-24 L329修復・起票タスク「recording残留行の
+   * 復帰時クローズ」）。プロセス死亡で commitSession に到達できなかった行の回収入口で・
+   * finished 化により既存 import パイプライン（getPendingSessionId の
+   * status IN ('finished','importing') 対象）へ自然に流れる。
+   * 呼び出し契約: fresh プロセス起動時のみ（生きている計測行は存在しない前提・
+   * 同一プロセス再 onCreate では RestoreCleanup.decide が closeOrphanRecordings=false を返す）。
+   * @return finished 化した行数
+   */
+  fun finishOrphanRecordings(endedAtMs: Long, reason: String): Int = withLockRetry {
+    val cv = ContentValues().apply {
+      put("ended_at_ms", endedAtMs)
+      put("end_reason", reason)
+      put("status", "finished")
+    }
+    writableDatabase.update("native_sessions", cv, "status = ?", arrayOf("recording"))
+  }
+
   fun markFailed(sessionId: String, reason: String) = withLockRetry {
     val cv = ContentValues().apply {
       put("end_reason", reason)
