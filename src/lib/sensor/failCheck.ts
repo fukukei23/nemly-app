@@ -3,6 +3,10 @@
  *
  * 判定はこの関数のみで行う（実装者の裁量裁定を禁止するため）。
  * fail 確定後は session を immutable failed として扱い・自動再試行はしない。
+ *
+ * 入力契約（2026-12-27 failCheck窓設計）: expectedWindows は caller（sensorImport.ts）が
+ * 算出して渡す。孤立行（endReason=restore_demote）では caller が期待窓を samples 実範囲に
+ * clip する（本関数は渡された窓数をそのまま信頼する=判定ロジックは caller の窓選択に非依存）。
  */
 import type { FailVerdict, GapInterval } from "./types";
 import { STATIONARY_THRESHOLD } from "./windowAggregator";

@@ -11,6 +11,39 @@ import {
 
 const START = 1_700_000_000_000;
 
+// 孤立行テスト用: restore_demote の meta（endedAtMs=復帰時刻・記録spanから数十日後）
+function makeOrphanSource(
+  sessionId: string,
+  windows: number,
+  gapWindows: number[] | undefined,
+  restoreDelayMs: number
+): SensorSeriesSource {
+  const r = generateSyntheticSeries({ startMs: START, windows, gapWindows });
+  return {
+    async pullSeries() {
+      return {
+        samples: r.samples,
+        meta: {
+          sessionId,
+          startedAtMs: START,
+          endedAtMs: START + windows * 10_000 + restoreDelayMs,
+          endReason: "restore_demote",
+          status: "finished" as const,
+        },
+      };
+    },
+    async markImporting() {
+      return true;
+    },
+    async confirmImported() {
+      return true;
+    },
+    async markImportFailed() {
+      return true;
+    },
+  };
+}
+
 function fakeSource(
   windows: number,
   gapWindows?: number[],
@@ -378,3 +411,113 @@ describe("v4 統計永続化（順序契約 5a・設計 §3）", () => {
     _resetRepositoryForTest();
   });
 });
+
+describe("孤立行の期待窓切替（restore_demote・2026-12-27 failCheck窓設計・MLR改訂案）", () => {
+  beforeEach(() => {
+    _resetRepositoryForTest();
+  });
+
+  it("(a) restore_demote+1夜分連続サンプル → span clip で pass（孤立30日でも回収される）", async () => {
+    const DAY_MS = 86_400_000;
+    const source = makeOrphanSource("s-orphan-1", 360, undefined, 30 * DAY_MS);
+    const res = await importSensorSession(source);
+    expect(res.verdict).toBe("pass");
+    expect(res.sessionId).toBeGreaterThan(0);
+    // verdict 記録の expected_windows は clip 後の値（span から算出・復帰時刻ベースではない）
+    const v = await getVerdictByNativeId("s-orphan-1");
+    expect(v?.expectedWindows).toBe(359); // (samples[last]-samples[0])/10s
+    expect(v?.endReason).toBe("restore_demote"); // 監査: 切替根拠は end_reason から復元可能
+  });
+
+  it("(b) restore_demote+記録span内に20分超欠損 → hard fail 維持（品質ゲートは弱まらない）", async () => {
+    const source = makeOrphanSource(
+      "s-orphan-2",
+      360,
+      Array.from({ length: 125 }, (_, i) => i + 50),
+      30 * 86_400_000
+    );
+    const res = await importSensorSession(source);
+    expect(res.verdict).toBe("fail");
+    expect(res.reasons.some((s) => s.startsWith("long_gap"))).toBe(true);
+    expect(await listSessions()).toHaveLength(0);
+  });
+
+  it("(c) 通常セッション（user_stop）は現行計算のまま（切替無効の回帰）", async () => {
+    const res = await importSensorSession(makePassSource("s-orphan-3"));
+    expect(res.verdict).toBe("pass");
+    const v = await getVerdictByNativeId("s-orphan-3");
+    expect(v?.expectedWindows).toBe(60); // meta開始〜終了ベース（=span・切替の影響なし）
+    expect(v?.endReason).toBe("user_stop");
+  });
+
+  it("(d) restore_demote+空系列 → 既存 empty 経路のまま（confirmImported・insert されない）", async () => {
+    const confirmed: string[] = [];
+    const source = makeOrphanSource("s-orphan-4", 0, undefined, 30 * 86_400_000);
+    // windows=0 → generateSyntheticSeries は空系列を返す
+    source.pullSeries = async () => ({
+      samples: [],
+      meta: {
+        sessionId: "s-orphan-4",
+        startedAtMs: START,
+        endedAtMs: START + 30 * 86_400_000,
+        endReason: "restore_demote",
+        status: "finished" as const,
+      },
+    });
+    source.confirmImported = async () => {
+      confirmed.push("s-orphan-4");
+      return true;
+    };
+    const res = await importSensorSession(source);
+    expect(res.verdict).toBe("pass");
+    expect(res.reasons).toEqual(["empty"]);
+    expect(confirmed).toEqual(["s-orphan-4"]);
+    expect(await listSessions()).toHaveLength(0);
+  });
+
+  it("(e) 単一サンプル（span=0）→ 切替不適用（ガード）→現行計算で fail側に倒れる〔自己点検・M1/R7〕", async () => {
+    const r = generateSyntheticSeries({ startMs: START, windows: 1 });
+    const source = makeOrphanSource("s-orphan-5", 1, undefined, 30 * 86_400_000);
+    const res = await importSensorSession(source);
+    // span=0 はガードで切替不可 → 現行計算（復帰時刻ベースの爆発窓）→ validRatio≈0 → fail
+    expect(res.verdict).toBe("fail");
+    expect(res.sessionId).toBeNull();
+    expect(r.samples).toHaveLength(1);
+  });
+
+  it("(e2) 微小span（5窓=50秒・18窓未満）→ 切替不適用で fail側に倒れる〔自己点検・validRatio=1抜け穴対策〕", async () => {
+    const source = makeOrphanSource("s-orphan-6", 5, undefined, 30 * 86_400_000);
+    const res = await importSensorSession(source);
+    // 5窓を切替すると expectedWindows=4 → validRatio=1.25 で pass してしまう
+    // → ガード（clip後期待窓≥18窓）で切替しない → 現行計算の爆発窓で fail
+    expect(res.verdict).toBe("fail");
+    expect(await listSessions()).toHaveLength(0);
+  });
+
+  it("(f) タイムベース整合: samples が meta 区間内に収る（bridge整合テスト・MLR改訂案堅牢化7）", async () => {
+    const r = generateSyntheticSeries({ startMs: START, windows: 60 });
+    const meta = {
+      sessionId: "s-orphan-7",
+      startedAtMs: START,
+      endedAtMs: START + 60 * 10_000,
+      endReason: "user_stop",
+      status: "finished" as const,
+    };
+    expect(r.samples[0]!.tsMs).toBeGreaterThanOrEqual(meta.startedAtMs);
+    expect(r.samples[r.samples.length - 1]!.tsMs).toBeLessThan(meta.endedAtMs);
+    expect(r.samples).toHaveLength(60);
+  });
+
+  it("(g) 実データ規模fixture: 8,517サンプル孤立行〔2026-12-27 Flip7実測8.5k件相当〕→ span clip で回収される", async () => {
+    // 実データ: started 2026-11-08・samples span≈23.7h（85,220,000ms=8,522窓）・8,517サンプル
+    const source = makeOrphanSource("s-orphan-8", 8_522, [10, 500, 3000], 45 * 86_400_000);
+    const res = await importSensorSession(source);
+    // 欠損3窓（短欠損のみ・20分超無し）→ validRatio 8519/8521 → degraded_pass/pass
+    expect(res.verdict === "pass" || res.verdict === "degraded_pass").toBe(true);
+    expect(res.sessionId).toBeGreaterThan(0);
+    const v = await getVerdictByNativeId("s-orphan-8");
+    expect(v?.expectedWindows).toBe(8_521);
+    expect(v?.actualWindows).toBe(8_519);
+  });
+});
+

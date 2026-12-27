@@ -76,9 +76,32 @@ export async function importSensorSession(
       };
     }
 
+    // 期待窓の算出（2026-12-27 failCheck窓設計・MLR改訂案確定版）:
+    // 本切替は判定の裁量裁定ではなく「入力正規化」——孤立行（endReason=restore_demote）
+    // の meta.endedAtMs は復帰時刻で記録期間を表さないため、期待窓を samples 実範囲に
+    // clip する（failCheck.ts の判定コード・定数は無変更）。
+    // ガード: span が負・ゼロ・18窓（3分）未満では切替しない——clip すると
+    // summarizeQuality の validRatio=expectedWindowCount===0?1:... の仕様で少数サンプルが
+    // validRatio≈1 になりpassする抜け穴を塞ぐ（未満は現行計算=fail側に倒れる）。
+    // 監査復元: sensor_verdicts の end_reason=restore_demote + expected_windows/actual_windows
+    // + amplitude_samples（fail時保持）から切替後の窓を決定論的に再計算可能。
+    // gaps は summarizeQuality 実装上 samples 間のみで発生するため・死亡期間（span外）は
+    // 構造的に判定対象外になる（failCheck コードの変更ではなくデータ構造で実現）。
+    // endReason 値域の単一真実源は Kotlin 側 RestoreCleanup（restore_demote を書くのは
+    // NemlySensorService.kt finishOrphanRecordings のみ）— 値域拡張時は本契約と両所コメントを更新。
+    const isOrphanRestored = meta.endReason === "restore_demote";
+    const windowStartMs =
+      isOrphanRestored && samples.length > 0 ? samples[0].tsMs : meta.startedAtMs;
+    const windowEndMs =
+      isOrphanRestored &&
+      samples.length > 0 &&
+      samples[samples.length - 1].tsMs > samples[0].tsMs &&
+      (samples[samples.length - 1].tsMs - samples[0].tsMs) / 10_000 >= 18
+        ? samples[samples.length - 1].tsMs
+        : meta.endedAtMs;
     const expectedWindows = Math.max(
       0,
-      Math.round((meta.endedAtMs - meta.startedAtMs) / 10_000)
+      Math.round((windowEndMs - windowStartMs) / 10_000)
     );
     const summary = summarizeQuality(samples, expectedWindows);
     const verdict = validateAndJudge(
