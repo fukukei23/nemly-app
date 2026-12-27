@@ -179,7 +179,9 @@ export default function SessionListScreen() {
     let timedOut = false;
     try {
       // pending が尽きるまで全量回収（12-22 Flip7 実測: 1回1本では複数 finished 残留時に取り残れが起きる）
-      const results = await withTimeout(importAllPendingSessions(createNativeSensorSource()), 30_000);
+      // 2026-12-27: 30_000 → 180_000（実機実測: 59.5kサンプルの孤立行bridge取得が30秒超で
+      // 毎回タイムアウトし・後続の小さいセッションが順番待ちで starvation する実害）
+      const results = await withTimeout(importAllPendingSessions(createNativeSensorSource()), 180_000);
       await refreshSessions();
       // MLR 2026-11-03 GLM#2: 取り込み成功後のみガード設定（例外時の再試行永久ブロック防止）
       lastImportedRef.current = decision.sid;
