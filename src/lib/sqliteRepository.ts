@@ -252,11 +252,25 @@ export class SQLiteRepository implements Repository {
           );
         }
       }
-      // amplitudes: バッチ INSERT OR IGNORE（(session_id, ts_ms) UNIQUE・session_id=native_session_id 統一）
-      for (const s of samples) {
+      // amplitudes: 複数VALUESバッチ INSERT OR IGNORE（(session_id, ts_ms) UNIQUE・
+      // session_id=native_session_id 統一）。1行1クエリの逐次INSERTは実機で59,544行が
+      // bridgeラウンドトリップ59.5k回になりタイムアウト超過した（2026-12-27 id25実測・
+      // 01_DECISIONS/nemly-app/2026-12-27_大規模セッションimportハンク判定完遂と実機回収実測.md）。
+      // 100行/クエリ=400変数はSQLiteの既定変数上限999以下
+      const BATCH_ROWS = 100;
+      const COLS = 4;
+      for (let i = 0; i < samples.length; i += BATCH_ROWS) {
+        const chunk = samples.slice(i, i + BATCH_ROWS);
+        const placeholders = chunk
+          .map(() => "(?, ?, ?, ?)")
+          .join(", ");
+        const params: any[] = [];
+        for (const s of chunk) {
+          params.push(verdict.nativeSessionId, s.tsMs, s.amplitude, s.quality);
+        }
         await tx.runAsync(
-          `INSERT OR IGNORE INTO amplitude_samples (session_id, ts_ms, amplitude, quality) VALUES (?, ?, ?, ?)`,
-          [verdict.nativeSessionId, s.tsMs, s.amplitude, s.quality]
+          `INSERT OR IGNORE INTO amplitude_samples (session_id, ts_ms, amplitude, quality) VALUES ${placeholders}`,
+          params
         );
       }
     });

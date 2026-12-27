@@ -95,16 +95,20 @@ function makeFakeDb(userVersion = 0): any {
       }
       if (sql.includes("INSERT OR IGNORE INTO amplitude_samples")) {
         if (!tables["amplitude_samples"]) tables["amplitude_samples"] = [];
-        const [sessionId, tsMs, amplitude, quality] = params;
-        // PRIMARY KEY(session_id, ts_ms) の模擬: 重複は INSERT OR IGNORE 契約で無視
-        if (
-          tables["amplitude_samples"].some(
-            (r: any) => r.session_id === sessionId && r.ts_ms === tsMs
-          )
-        ) {
-          return {};
+        // 複数VALUES対応: params を 4 個（session_id, ts_ms, amplitude, quality）ずつチャンク処理
+        // （単一行は 4 個のチャンク1つと等価・バッチ化実装と同一契約）
+        for (let i = 0; i + 4 <= params.length; i += 4) {
+          const [sessionId, tsMs, amplitude, quality] = params.slice(i, i + 4);
+          // PRIMARY KEY(session_id, ts_ms) の模擬: 重複は INSERT OR IGNORE 契約で無視
+          if (
+            tables["amplitude_samples"].some(
+              (r: any) => r.session_id === sessionId && r.ts_ms === tsMs
+            )
+          ) {
+            continue;
+          }
+          tables["amplitude_samples"].push({ session_id: sessionId, ts_ms: tsMs, amplitude, quality });
         }
-        tables["amplitude_samples"].push({ session_id: sessionId, ts_ms: tsMs, amplitude, quality });
         return {};
       }
       if (sql.includes("INSERT INTO sleep_sessions")) {
@@ -471,18 +475,15 @@ describe("saveImportArtifacts（v4）", () => {
     expect(await sqliteRepo.getVerdictByNativeId(makeVerdict().nativeSessionId)).toBeNull();
   });
 
-  it("トランザクション 2 値化: amplitudes 途中失敗を注入した場合 verdicts も rollback される〔MLR r2 or2#1〕", async () => {
-    // amplitude INSERT の N 行目で例外を注入（tx 途中失敗・verdicts は既に書かれた状態）
+  it("トランザクション 2 値化: amplitudes 書込失敗を注入した場合 verdicts も rollback される〔MLR r2 or2#1〕", async () => {
+    // amplitude INSERT クエリで例外を注入（verdicts は既に書かれた状態・バッチ化後は
+    // クエリ単位の注入になるが all-or-nothing 契約の検証は同一）
     const db = makeFakeDb(0);
     const sqliteRepo = new SQLiteRepository(db, createFakeAdapter());
     const origRunAsync = db.runAsync.bind(db);
-    let amplitudeInserts = 0;
     db.runAsync = async (sql: string, params: any[]) => {
       if (sql.includes("INSERT OR IGNORE INTO amplitude_samples")) {
-        amplitudeInserts++;
-        if (amplitudeInserts === 2) {
-          throw new Error("amplitude INSERT 失敗（2行目）");
-        }
+        throw new Error("amplitude INSERT 失敗");
       }
       return origRunAsync(sql, params);
     };
@@ -497,6 +498,30 @@ describe("saveImportArtifacts（v4）", () => {
     // rollback 検証: verdicts・amplitudes とも 0 行（部分書込ゼロ・all-or-nothing）
     expect(await sqliteRepo.getVerdictByNativeId(v.nativeSessionId)).toBeNull();
     expect(await sqliteRepo.countAmplitudeSamples(v.nativeSessionId)).toBe(0);
+  });
+
+  it("大容量1500行を複数バッチで全行 INSERT する（逐次INSERT性能欠陥の改善・2026-12-27）", async () => {
+    // 背景: 実機実測で59,544行の逐次INSERT（1行1クエリ）がタイムアウト超過〔id25・数分規模〕
+    const db = makeFakeDb(0);
+    const sqliteRepo = new SQLiteRepository(db, createFakeAdapter());
+    const v = makeVerdict();
+    const samples = Array.from({ length: 1500 }, (_, i) => ({
+      tsMs: 1795469724463 + i * 10_000,
+      amplitude: 0.1,
+      quality: 0 as const,
+    }));
+    // tx 内の amplitude INSERT クエリ回数を計測（バッチ化の機械強制・1行1クエリなら1500回）
+    const origRunAsync = db.runAsync.bind(db);
+    let amplitudeQueries = 0;
+    db.runAsync = async (sql: string, params: any[]) => {
+      if (sql.includes("INSERT OR IGNORE INTO amplitude_samples")) amplitudeQueries++;
+      return origRunAsync(sql, params);
+    };
+    await sqliteRepo.saveImportArtifacts(v, samples);
+    // 全行保存（バッチ境界跨ぎ含む・1500=複数バッチ+端数）
+    expect(await sqliteRepo.countAmplitudeSamples(v.nativeSessionId)).toBe(1500);
+    // バッチ100行なら15クエリ・上限16でバッチ化を強制（逐次=1500回はfail）
+    expect(amplitudeQueries).toBeLessThanOrEqual(16);
   });
 
   it("SQLite側でも mismatch warn が出る（started/ended/end_reason を含む比較・MLR r2 glm#2）", async () => {
