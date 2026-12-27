@@ -94,6 +94,13 @@ function makeFakeDb(userVersion = 0): any {
         return {};
       }
       if (sql.includes("INSERT OR IGNORE INTO amplitude_samples")) {
+        // SQL/params対応の整合検証: VALUES組数×4 === params長（対応崩れの機械検出・MLR 2026-12-28 MiniMax#1）
+        const groups = (sql.match(/\(\?, \?, \?, \?\)/g) || []).length;
+        if (groups === 0 || groups * 4 !== params.length) {
+          throw new Error(
+            `amplitude INSERT整合エラー: VALUES組数=${groups} params長=${params.length}`
+          );
+        }
         if (!tables["amplitude_samples"]) tables["amplitude_samples"] = [];
         // 複数VALUES対応: params を 4 個（session_id, ts_ms, amplitude, quality）ずつチャンク処理
         // （単一行は 4 個のチャンク1つと等価・バッチ化実装と同一契約）
@@ -500,17 +507,18 @@ describe("saveImportArtifacts（v4）", () => {
     expect(await sqliteRepo.countAmplitudeSamples(v.nativeSessionId)).toBe(0);
   });
 
-  it("大容量1500行を複数バッチで全行 INSERT する（逐次INSERT性能欠陥の改善・2026-12-27）", async () => {
+  it("大容量1503行（端数3行を含む複数バッチ）を全行 INSERT する（逐次INSERT性能欠陥の改善・2026-12-27）", async () => {
     // 背景: 実機実測で59,544行の逐次INSERT（1行1クエリ）がタイムアウト超過〔id25・数分規模〕
+    // 1503=100×15+3: バッチ境界跨ぎ+端数チャンクの両方を同時検証（MLR 2026-12-28 Gemini#1）
     const db = makeFakeDb(0);
     const sqliteRepo = new SQLiteRepository(db, createFakeAdapter());
     const v = makeVerdict();
-    const samples = Array.from({ length: 1500 }, (_, i) => ({
+    const samples = Array.from({ length: 1503 }, (_, i) => ({
       tsMs: 1795469724463 + i * 10_000,
       amplitude: 0.1,
       quality: 0 as const,
     }));
-    // tx 内の amplitude INSERT クエリ回数を計測（バッチ化の機械強制・1行1クエリなら1500回）
+    // tx 内の amplitude INSERT クエリ回数を計測（バッチ化の機械強制・1行1クエリなら1503回）
     const origRunAsync = db.runAsync.bind(db);
     let amplitudeQueries = 0;
     db.runAsync = async (sql: string, params: any[]) => {
@@ -518,9 +526,9 @@ describe("saveImportArtifacts（v4）", () => {
       return origRunAsync(sql, params);
     };
     await sqliteRepo.saveImportArtifacts(v, samples);
-    // 全行保存（バッチ境界跨ぎ含む・1500=複数バッチ+端数）
-    expect(await sqliteRepo.countAmplitudeSamples(v.nativeSessionId)).toBe(1500);
-    // バッチ100行なら15クエリ・上限16でバッチ化を強制（逐次=1500回はfail）
+    // 全行保存（複数バッチ+端数チャンク3行を含む）
+    expect(await sqliteRepo.countAmplitudeSamples(v.nativeSessionId)).toBe(1503);
+    // バッチ100行なら16クエリ（15+端数1）・上限16でバッチ化を強制（逐次=1503回はfail）
     expect(amplitudeQueries).toBeLessThanOrEqual(16);
   });
 

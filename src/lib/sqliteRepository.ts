@@ -256,9 +256,9 @@ export class SQLiteRepository implements Repository {
       // session_id=native_session_id 統一）。1行1クエリの逐次INSERTは実機で59,544行が
       // bridgeラウンドトリップ59.5k回になりタイムアウト超過した（2026-12-27 id25実測・
       // 01_DECISIONS/nemly-app/2026-12-27_大規模セッションimportハンク判定完遂と実機回収実測.md）。
-      // 100行/クエリ=400変数はSQLiteの既定変数上限999以下
+      // 変数上限ガード: 1クエリあたり 行数×4列=400変数 ≤ SQLite既定上限999。
+      // BATCH_ROWSや列数を変更する時はこの積が999以下であることを必ず確認する（MLR 2026-12-28 GLM#2/OR2#4）
       const BATCH_ROWS = 100;
-      const COLS = 4;
       for (let i = 0; i < samples.length; i += BATCH_ROWS) {
         const chunk = samples.slice(i, i + BATCH_ROWS);
         const placeholders = chunk
