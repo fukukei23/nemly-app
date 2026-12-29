@@ -1,9 +1,10 @@
-# 大容量importタイムアウト誤報UX対処 設計（案A・完了追跡+通知）
+# 大容量importタイムアウト誤報UX対処 設計（案A・完了追跡+通知）v2
 
-- 日付: 2026-12-29
+- 日付: 2026-12-29（v2: 2026-12-30 MLR統合改訂）
 - 起票: バックログ L923（type:design・83fe後続）
 - 正典: `01_DECISIONS/nemly-app/2026-12-27_大規模セッションimportハンク判定完遂と実機回収実測.md`
 - 承認: ふくけい（案A選択・2026-12-29・3案比較のうえ）
+- MLR: `obsidian-ssot/60_MLR_LOGS/2026-12-30_nemlyタイムアウト誤報UX対処設計レビュー/`〔2機29指摘・採用5系統・却下8系統〕
 
 ## 問題（現状の誤報と構造的欠陥）
 
@@ -30,8 +31,15 @@
 
 ### 実装構成
 
-- 新規モジュール `src/lib/sensor/importTimeoutTracker.ts`: `trackTimedOutImport<T>(p: Promise<T>, onSettled: (outcome: {ok: true, results: T} | {ok: false, error: unknown}) => void | Promise<void>): void` — 裏 promise の着地を単一ハンドラへ集約（`.then(onOk, onErr)` 形・二重着地なし）
-- `index.tsx` 側は catch 分岐で `timedOut` 判定後に tracker を引き、lease 解放・phase 復帰・dialog 更新を onSettled 内へ移す（finally は非 timeout 経路のみ担当）
+- 新規モジュール `src/lib/sensor/importTimeoutTracker.ts`: `trackTimedOutImport<T>(p: Promise<T>, timeoutMs: number, onSettled: (outcome: {ok: true, results: T} | {ok: false, error: unknown} | {ok: false, timeout: true}) => void): void` — 裏 promise の着地を単一ハンドラへ集約（`.then(onOk, onErr)` 形・二重着地なし）+ **追跡watchdog**〔timeoutMs経過で着地前に打ち切り・`{ok:false, timeout:true}` を1回通知〕
+- **onSettled契約〔MLR改訂1・2〕**: onSettledは着地直後に**同期的に**実行され・その内部は2層に分離する:
+  1. 〔状態後処理・最優先・例外でも必ず実行〕lease解放・`importPhaseRef` idle復帰・`lastImportedRef`設定（成功時decision.sid）— lease解放とphase復帰は同一同期ブロック内で実施（JSシングルスレッドで競合窓なし）
+  2. 〔UI副作用・隔離〕dialog表示・`refreshSessions`（listSessionsのみなのでmountedRefガード**なし**で実行・dialogのみガード）— ここが例外を投げても状態後処理は完了済みでrecovering恒久化は構造的に不可能
+  - trackerはonSettledの例外（同期throw/async reject双方）を握り・unhandled rejectionにしない
+  - タイムアウト検出後の追跡上限は**追加180秒（合計360秒）**・watchdog発火時は`{ok:false, timeout:true}`を通知し・index.tsx側は既存fail文面「次回アプリ起動時に自動回収します」を表示（この場合のみ失敗文面が真実に一致する）
+- `index.tsx` 側は catch 分岐で `timedOut` 判定後に tracker を引き、後処理を onSettled 内へ移す（finally は非 timeout 経路のみ担当）
+- プロセスkill時〔MLR改訂4〕: recovering（メモリ内）も裏import（JSスレッド）も同時に消滅するため並走は発生しない・ネイティブpendingは残留し既存の次回起動回収経路が機能する（現行と同等）
+- recovering保持による計測開始遅延〔MLR改訂3〕は意図的なトレードオフ（誤報ダイアログより安全側）・最悪保持時間はwatchdogで360秒に機械上限
 
 ## テスト（TDD・fake timers）
 
@@ -40,9 +48,14 @@
 1. タイムアウト前に完走 → tracker は関与しない（tracker単体では着地通知のみ検証）
 2. タイムアウト後に完走 → `onSettled({ok:true, results})` が1回呼ばれる
 3. タイムアウト後に失敗 → `onSettled({ok:false, error})` が1回呼ばれる
-4. onSettled が例外を投げても unhandled rejection にならない
+4. onSettled が例外を投げても unhandled rejection にならない〔同期throw/async rejectの両ケース〕
+5. watchdog発火〔追加180秒経過・着地なし〕→ `onSettled({ok:false, timeout:true})` が1回呼ばれ・以後の着地でも2回目は呼ばれない
 
-index.tsx の画面結合は現行テスト方針に倣いユニット対象外（実機効果は次回大容量import時に観察）。
+index.tsx の画面結合は現行テスト方針に倣いユニット対象外。
+
+## 実機観察項目〔MLR改訂5・次回大容量import時〕
+
+- 誤報ダイアログ非発生・recovering残留時間（watchdog 360秒未満で解消）・成功通知の表示確認
 
 ## 非目標
 
