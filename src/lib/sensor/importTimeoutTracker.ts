@@ -28,10 +28,9 @@ export function trackTimedOutImport<T>(
     }
   }, timeoutMs);
 
-  let settled = false;
+  // p.then(onOk, onErr) は着地時に1ハンドラのみ走るため finish は最大1回しか呼ばれない
+  //（二重着地なしは構造で保証・防御ガードは到達不能コードになるため置かない）
   const finish = (outcome: ImportOutcome<T>) => {
-    if (settled) return;
-    settled = true;
     clearTimeout(watchdog);
     // onSettled は同期throw/async reject双方でも unhandled rejection にしない（設計v4契約）
     Promise.resolve()
