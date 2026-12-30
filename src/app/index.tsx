@@ -20,6 +20,7 @@ import {
   nativeIsImporting,
 } from '@/lib/sensor/nativeSource';
 import { waitForServiceStop } from '@/lib/sensor/waitForStop';
+import { trackTimedOutImport } from '@/lib/sensor/importTimeoutTracker';
 import {
   decidePendingImport,
   decideStart,
@@ -177,28 +178,83 @@ export default function SessionListScreen() {
     setPhase('recovering');
     const leaseToken = nativeAcquireLease();
     let timedOut = false;
+    // 設計v4: 裏の promise を先に生成し・withTimeout と tracker の両方から同じ promise を見る
+    //（catch 内で新規生成すると 2 本目の import が並走する）
+    const importPromise = importAllPendingSessions(createNativeSensorSource());
     try {
       // pending が尽きるまで全量回収（12-22 Flip7 実測: 1回1本では複数 finished 残留時に取り残れが起きる）
       // 2026-12-27: 30_000 → 180_000（実機実測: 59.5kサンプルの孤立行bridge取得が30秒超で
       // 毎回タイムアウトし・後続の小さいセッションが順番待ちで starvation する実害）
-      const results = await withTimeout(importAllPendingSessions(createNativeSensorSource()), 180_000);
+      const results = await withTimeout(importPromise, 180_000);
       await refreshSessions();
       // MLR 2026-11-03 GLM#2: 取り込み成功後のみガード設定（例外時の再試行永久ブロック防止）
       lastImportedRef.current = decision.sid;
       announceImportResults(results, safeSetDialog, '昼寝');
     } catch (e) {
-      // MLR指摘（GLM#3・MiniMax#7）: withTimeout は裏の import を止められないため、
-      // タイムアウト時は lease を解放せず30秒自然期限に委ねる（解放すると裏の import が裸になる）
+      // 設計v4: withTimeout は裏の import を止められないため、タイムアウトは「失敗」でなく
+      // 「継続中」の警告として通知し・裏の着地を tracker で追跡する（lease/phase は保持）
       timedOut = e instanceof Error && e.message.startsWith('timeout');
-      lastImportedRef.current = '';
-      safeSetDialog({
-        title: '取り込みに失敗しました',
-        message: `${e instanceof Error ? e.message : String(e)}\n次回アプリ起動時に自動回収します。`,
-        tone: 'fail',
-      });
+      if (timedOut) {
+        safeSetDialog({
+          title: '取り込みに時間がかかっています',
+          message: '大量データのため取り込みを継続中です。完了すると自動でお知らせします。',
+          tone: 'warn',
+        });
+        trackTimedOutImport(
+          importPromise,
+          180_000,
+          // watchdog（追加180秒・着地なし）: 失敗確定にせず警告文言を差し替えるのみ
+          //（phase/lease は最終着地まで保持・アプリ再起動で自己回復）
+          () => {
+            safeSetDialog({
+              title: 'まだ取り込みが終わっていません',
+              message:
+                '処理は止まっていない可能性があります。完了したらお知らせします。取り込みが進まない場合はアプリを再起動すると次回起動時に自動で再試行されます。',
+              tone: 'warn',
+            });
+          },
+          (outcome) => {
+            // 層1: 状態後処理（最優先・独立try/catchで1項目の失敗が他を妨げない）
+            try {
+              nativeReleaseLease(leaseToken);
+            } catch {}
+            try {
+              setPhase('idle');
+            } catch {}
+            try {
+              lastImportedRef.current = outcome.ok ? decision.sid : '';
+            } catch {}
+            // 層2: UI副作用（隔離・ここが例外を投げても状態後処理は完了済み）
+            if (outcome.ok) {
+              void refreshSessions();
+              // title に「時間がかかりました」を付与して announceImportResults を再利用
+              const prefixDialog = (d: { title: string; message: string; tone: ResultTone }) => {
+                safeSetDialog({ ...d, title: `時間がかかりました・${d.title}` });
+              };
+              announceImportResults(outcome.results, prefixDialog, '昼寝');
+            } else {
+              safeSetDialog({
+                title: '取り込みに失敗しました',
+                message: `${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}\n次回アプリ起動時に自動回収します。`,
+                tone: 'fail',
+              });
+            }
+          },
+        );
+      } else {
+        lastImportedRef.current = '';
+        safeSetDialog({
+          title: '取り込みに失敗しました',
+          message: `${e instanceof Error ? e.message : String(e)}\n次回アプリ起動時に自動回収します。`,
+          tone: 'fail',
+        });
+      }
     } finally {
-      if (!timedOut) nativeReleaseLease(leaseToken);
-      setPhase('idle');
+      // timeout 経路は lease/phase を tracker の着地点まで保持する（finally では触らない）
+      if (!timedOut) {
+        nativeReleaseLease(leaseToken);
+        setPhase('idle');
+      }
     }
   };
 
