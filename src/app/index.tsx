@@ -94,9 +94,13 @@ function formatToday(): string {
 
 /** 回収1件10秒タイムアウト（設計書 §4） */
 async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  // MLR 5機統合〔GLM#2・MiniMax#2〕: timeout判定をmessage文字列一致から専用name識別へ
+  //（ネイティブ層の「timeout...」起因エラーをtimeout誤認しないため）
+  const timeoutErr = new Error(`timeout after ${ms}ms`);
+  timeoutErr.name = 'ImportTimeoutError';
   return await Promise.race([
     p,
-    new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timeout after ${ms}ms`)), ms)),
+    new Promise<T>((_, rej) => setTimeout(() => rej(timeoutErr), ms)),
   ]);
 }
 
@@ -176,11 +180,36 @@ export default function SessionListScreen() {
     const decision = decidePendingImport(pending, lastImportedRef.current);
     if (decision.kind !== 'import') return;
     setPhase('recovering');
-    const leaseToken = nativeAcquireLease();
     let timedOut = false;
+    // MLR 5機統合〔MiniMax critical2件・GLM#4〕: lease取得/source生成の同期throwで
+    // recovering恒久化させない（throw時はlease解放+phase復帰+fail dialogで抜ける）
+    let leaseToken: number;
+    try {
+      leaseToken = nativeAcquireLease();
+    } catch (e) {
+      setPhase('idle');
+      safeSetDialog({
+        title: '取り込みに失敗しました',
+        message: `${e instanceof Error ? e.message : String(e)}\n次回アプリ起動時に自動回収します。`,
+        tone: 'fail',
+      });
+      return;
+    }
     // 設計v4: 裏の promise を先に生成し・withTimeout と tracker の両方から同じ promise を見る
     //（catch 内で新規生成すると 2 本目の import が並走する）
-    const importPromise = importAllPendingSessions(createNativeSensorSource());
+    let importPromise: Promise<SensorImportResult[]>;
+    try {
+      importPromise = importAllPendingSessions(createNativeSensorSource());
+    } catch (e) {
+      nativeReleaseLease(leaseToken);
+      setPhase('idle');
+      safeSetDialog({
+        title: '取り込みに失敗しました',
+        message: `${e instanceof Error ? e.message : String(e)}\n次回アプリ起動時に自動回収します。`,
+        tone: 'fail',
+      });
+      return;
+    }
     try {
       // pending が尽きるまで全量回収（12-22 Flip7 実測: 1回1本では複数 finished 残留時に取り残れが起きる）
       // 2026-12-27: 30_000 → 180_000（実機実測: 59.5kサンプルの孤立行bridge取得が30秒超で
@@ -193,7 +222,7 @@ export default function SessionListScreen() {
     } catch (e) {
       // 設計v4: withTimeout は裏の import を止められないため、タイムアウトは「失敗」でなく
       // 「継続中」の警告として通知し・裏の着地を tracker で追跡する（lease/phase は保持）
-      timedOut = e instanceof Error && e.message.startsWith('timeout');
+      timedOut = e instanceof Error && e.name === 'ImportTimeoutError';
       if (timedOut) {
         safeSetDialog({
           title: '取り込みに時間がかかっています',
@@ -226,7 +255,8 @@ export default function SessionListScreen() {
             } catch {}
             // 層2: UI副作用（隔離・ここが例外を投げても状態後処理は完了済み）
             if (outcome.ok) {
-              void refreshSessions();
+              // MLR 5機統合〔GLM#1・MiniMax#4〕: アンマウント後着地のrejection消費
+              void refreshSessions().catch(() => {});
               // title に「時間がかかりました」を付与して announceImportResults を再利用
               const prefixDialog = (d: { title: string; message: string; tone: ResultTone }) => {
                 safeSetDialog({ ...d, title: `時間がかかりました・${d.title}` });
